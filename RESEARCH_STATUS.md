@@ -241,6 +241,16 @@ The code differs: the new probe has a pace line and new options, which also chan
     an absent partner on this map. `tom_memory` gains +15 with it and swap loses that (−14.5). The
     likely lesson in the notes is "do everything yourself".
 
+### 3.31 Direction (2026-12-01): plan v5 drafted, not approved
+After the soft-ego V0 at slack 1.25 / expiry 40 (also 1 of 5 checks; expiries 4–6 per episode
+make the intervals ±50–120), we agreed the environment, not the tuning, is the limit:
+Overcooked as used here has no commitment points, no unrepairable cost and no slow reveal, so
+partner knowledge either shows in one episode or is free to do without. Draft:
+`docs/SHIFT_PREFERENCE_PLAN_v5.md`. It adds a binding pre-shift plan and hidden partner
+preferences on opposite poles, scored as a satisfaction term and revealed only partly by day
+feedback; V0 includes a scripted Bayesian learner to check that a learning curve is possible.
+Waiting for SJ's review.
+
 ### 3.30 V0 with a "complement first, then anything useful" best response (`--soft`, 2026-11-26)
 Informed egos use policy `proactive_soft`: they do the card's complement first, and do
 anything useful when there is nothing of their own to do. Two settings (slack 1.5 / θ 15 and
