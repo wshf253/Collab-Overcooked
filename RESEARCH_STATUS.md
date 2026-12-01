@@ -241,6 +241,28 @@ The code differs: the new probe has a pace line and new options, which also chan
     an absent partner on this map. `tom_memory` gains +15 with it and swap loses that (−14.5). The
     likely lesson in the notes is "do everything yourself".
 
+### 3.32 Plan v5 V0 (preferences, no shift plan): fails at every λ (2026-12-01)
+Built: `coop.preferences` (8 partners, satisfaction judge, day feedback) and `coop.pref_v0`
+(steady-based egos with right / wrong / fixed beliefs, reactive set, scripted Bayesian
+learner). Run: slack 2.0, θ 25, window 20, λ 10 / 20 / 40, 4 + 4 seeds × 3 episodes; learner
+5 days × 3 episodes (`outputs/pref_v0/s2.0_t25`). 0 of 7 checks at λ 10 and 40, 1 of 7 at λ 20.
+- **Situations are rare:** about 0.5–1.5 per episode per axis (prepared items up to 5 with
+  some partners). So violations are rare too: 0.4–1.9 per episode, even for wrong beliefs.
+- **Knowing the poles does not lower violations:** the informed ego violates as much as the
+  best fixed policy, or more (e.g. 1.92 vs 1.08). With a 2-cell view it often does not know
+  which pot or item is the partner's, and its "do it" responses cost deliveries.
+- **Δ_fixed ≤ 0 on 7 of 8 partners at every λ.** One partner-blind policy (take over urgent
+  orders, never touch the partner's food or prepared items) is as good as any informed one.
+- **Per axis, only `urgent` has value with one partner** (+42 [29, 54] at λ 10); `full_utensil`
+  is positive for the "don't touch" partners and negative for the others.
+- **The learner's curve does not rise** (day 5 − day 1 −12 ± 11 at λ 10). On day 1 it plays the
+  best fixed policy; what it learns later moves it to cards that score worse.
+- **Reading:** tying preferences to v3's rare context events repeats the v4 problem. With a
+  few occurrences per episode, the satisfaction difference is smaller than the noise in
+  deliveries. A preference axis needs a situation that recurs many times per shift, with a
+  response the ego can carry out reliably. Next: proposal to SJ (frequent-situation axes,
+  one complaint per day, so the curve is a staircase over days).
+
 ### 3.31 Direction (2026-12-01): plan v5 drafted, not approved
 After the soft-ego V0 at slack 1.25 / expiry 40 (also 1 of 5 checks; expiries 4–6 per episode
 make the intervals ±50–120), we agreed the environment, not the tuning, is the limit:
