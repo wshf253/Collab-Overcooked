@@ -1076,6 +1076,37 @@ bash scripts/run_qwen38_days.sh configs/coop/days_persona.yaml --conditions tom_
 python -m coop.learning outputs/persona_pilot --out outputs/persona_pilot/learning.json
 ```
 
+## Plan v5: partner preferences (`docs/SHIFT_PREFERENCE_PLAN_v5.md`, revised)
+
+`coop.preferences`:
+- 3 axes with opposite poles; 8 partners (`all_partners`). Each partner's twin is the v4
+  `whole` card with pole A = rigid and pole B = flexible (`partner_card`).
+- `SatisfactionJudge` counts the ego's violations from the full state and the completed
+  actions.
+  - **Ownership:** who loaded a utensil since it was empty, and who put an item on a counter
+    cell.
+  - **Situations:** the v3 context rising edges, limited to the partner's things.
+  - **"Do it" poles:** one violation if the ego does not act within `window` steps
+    (default 20).
+  - **"Don't" poles:** one violation per ego action on the partner's thing (`leave_it`: once
+    per urgent event).
+- `day_feedback` names at most one violated pole (the most frequent that day) in words, with
+  no labels.
+
+`coop.pref_v0` (V0, twin partner, no LLM):
+
+    PYTHONPATH=src:lib/overcooked_ai python -m coop.pref_v0 --out outputs/pref_v0/s2.0_t25 \
+      --lams 10 20 40 --workers 4
+
+- **Egos:** `card:<partner>` is the steady ego acting on that partner's poles (informed,
+  wrong on one axis, or the best fixed one chosen on the calibration seeds); the v4 reactive
+  set; and `bayes_learner`.
+- **`bayes_learner`:** independent axes with a uniform prior. Each episode it plays the card
+  with the best expected score under its belief; it updates on the partner's flexible
+  responses it saw, and on the day feedback.
+- **Reports, per λ:** Δ_fixed, Δ_reactive and Δ per axis with 95% t intervals over the judge
+  seeds; the learning curve over 5 days; the pass checks of plan §5.
+
 ## Plan v4: two-axis partners (`docs/STYLE_PARTNER_PLAN_v4.md`)
 
 **Cards** (`configs/coop/personas/batch_style.yaml`): each card is a workflow and a plan

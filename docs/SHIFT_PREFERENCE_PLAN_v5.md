@@ -2,7 +2,30 @@
 
 Project: self-evolving collaborative agent (ICML 2027).
 Repo: `Collab-Overcooked`, branch `claude/lucid-babbage-96q0zi`, research code in `src/coop`.
-Status: **draft, not approved.** Nothing in this file is built yet.
+Status: **draft.** Revised 2026-12-01 after SJ's review (see "Revision" below); W1–W3 of the
+revised design are built (`coop.preferences`, `coop.pref_v0`).
+
+## Revision (2026-12-01, agreed with SJ)
+
+- **No shift plan.** An enforced plan reduces the problem to picking 1 of 3 options (solvable
+  by trial and error over days), is artificial, and removes what happens during play. The
+  preferences give the commitment property on their own: a violation is charged when the
+  ego acts, is not shown during the shift, and is revealed later and only in part.
+- **Cost:** (a) a score penalty (team score = deliveries − λ · violations) for V0. (b), the
+  partner reacting in the game (slower for a while), stays a robustness variant for later.
+- **Axes as built:** every partner does its own order start to finish (v4 `whole`, the
+  efficient twin). It has a pole on 3 axes (8 partners): `urgent` (take_over | leave_it),
+  `full_utensil` (clear_it | dont_touch), `prepared` (use_them | leave_them). Pole A of each
+  axis is v4's rigid response, pole B the flexible one, so the twin is the v4 `whole` card
+  with that adherence.
+  - `role` was dropped: the cook-role partner is v4's station, which failed in every V0
+    setting, and role is learned in one episode anyway.
+  - `handover` was dropped: Overcooked has no direct hand-over.
+- **Egos:** all are the steady ego (it does whatever is needed next), acting on a belief about
+  the poles. A "do it" pole puts those jobs first, in exactly the judged situation; a "don't"
+  pole removes them. So informed, wrong-axis and best-fixed egos differ only in how they treat
+  preferences, not in efficiency.
+- §2.1 below is kept for the record but is **not built**.
 
 This plan would replace v4's partner model (§2), egos (§4) and validation (§5–7). From v4
 it keeps the no-API rule for validation and the twin-first, LLM-partner-second order.
