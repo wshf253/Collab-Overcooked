@@ -1078,18 +1078,24 @@ python -m coop.learning outputs/persona_pilot --out outputs/persona_pilot/learni
 
 ## Plan v5: partner preferences (`docs/SHIFT_PREFERENCE_PLAN_v5.md`, revised)
 
-`coop.preferences`:
-- 3 axes with opposite poles; 8 partners (`all_partners`). Each partner's twin is the v4
-  `whole` card with pole A = rigid and pole B = flexible (`partner_card`).
+`coop.preferences` (revision 2; revision 1's context-event axes are in git history and
+`RESEARCH_STATUS.md` §3.32):
+- 3 axes with opposite poles; 8 partners (`all_partners`):
+  - `orders` (`you_newest` | `you_oldest`): which open order is the partner's;
+  - `station` (`home_left` | `home_right`): which side's pot, oven, board and blender are the
+    partner's (`home_set`: per kind, the leftmost or rightmost utensil);
+  - `plating` (`plate_mine` | `hands_off`).
+- `make_partner`: the `whole` twin acting on its poles. It takes its order, uses its home
+  utensils first, and with `plate_mine` leaves its finished dishes for the ego for 25 steps.
+- `make_ego`: the steady ego acting on a belief.
 - `SatisfactionJudge` counts the ego's violations from the full state and the completed
   actions.
   - **Ownership:** who loaded a utensil since it was empty, and who put an item on a counter
     cell.
-  - **Situations:** the v3 context rising edges, limited to the partner's things.
-  - **"Do it" poles:** one violation if the ego does not act within `window` steps
-    (default 20).
-  - **"Don't" poles:** one violation per ego action on the partner's thing (`leave_it`: once
-    per urgent event).
+  - **`station`:** one violation per load into a partner utensil.
+  - **`orders`:** one violation per switch onto the partner's order.
+  - **`plating`:** `plate_mine`, the partner's dish was not taken out within `window` steps
+    (default 15); `hands_off`, the ego took one out.
 - `day_feedback` names at most one violated pole (the most frequent that day) in words, with
   no labels.
 
@@ -1102,8 +1108,9 @@ python -m coop.learning outputs/persona_pilot --out outputs/persona_pilot/learni
   wrong on one axis, or the best fixed one chosen on the calibration seeds); the v4 reactive
   set; and `bayes_learner`.
 - **`bayes_learner`:** independent axes with a uniform prior. Each episode it plays the card
-  with the best expected score under its belief; it updates on the partner's flexible
-  responses it saw, and on the day feedback.
+  with the best expected score under its belief. It updates on noisy cues it saw: the
+  partner's utensil side (0.85) and its order (0.7). After each day it updates on the
+  feedback; an axis the feedback named is then fixed.
 - **Reports, per λ:** Δ_fixed, Δ_reactive and Δ per axis with 95% t intervals over the judge
   seeds; the learning curve over 5 days; the pass checks of plan §5.
 

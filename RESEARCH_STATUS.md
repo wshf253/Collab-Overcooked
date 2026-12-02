@@ -241,6 +241,38 @@ The code differs: the new probe has a pace line and new options, which also chan
     an absent partner on this map. `tom_memory` gains +15 with it and swap loses that (−14.5). The
     likely lesson in the notes is "do everything yourself".
 
+### 3.33 Plan v5 revision 2 (frequent preference axes): V0 passes at λ 10 and 20 (2026-12-02)
+New axes, each recurring many times per shift, with opposite poles:
+- `orders` (`you_newest` | `you_oldest`): which open order is the partner's;
+- `station` (`home_left` | `home_right`): which pot, oven, board and blender are the partner's;
+- `plating` (`plate_mine` | `hands_off`): whether the ego should plate the partner's finished
+  dishes.
+
+The partner is the `whole` twin acting on its poles. Egos are the steady ego acting on a
+belief. The learner gets noisy cues (station side 0.85, order choice 0.7) and the day
+feedback, which names one violation per day; plating is revealed only by feedback.
+Run: slack 2.0, window 15, 4 + 4 seeds × 3 episodes, learner 5 days × 3 episodes
+(`outputs/pref_v0_r2/s2.0`).
+- **Situations per episode:** 10–12 loads, 30–40 steps on orders, about 4 partner dishes.
+  A wrong belief costs 10–12 station violations, 5–7 order switches, 2–3 plating violations.
+- **λ = 10: all 7 checks pass.**
+  - Δ_fixed > 0 on 7 of 8 partners (+33 to +186).
+  - Every axis has value with a crossover: orders +43 to +130, station +106 to +152,
+    plating −15 to +38.
+  - Learner by day: 49.5 → 87.9 → 97.0 → 101.2 → 104.3 (informed 104.7; best fixed 19.2).
+    Day 5 − day 1 +54.8 [+36.6, +73.0]. The informed policy is played 26% → 44% → 66% → 86%
+    → 86% of episodes.
+- **λ = 20:** all pass (day 1 −12.7 → day 5 96.0). **λ = 5:** plating alone has too little
+  value.
+- **The curve is a staircase driven by the feedback.** Day-1 feedback names station or
+  orders; from day 2 it is mostly plating. Station is largely learned from cues within day 1;
+  plating only from feedback, on days 2–4.
+- **A first run had a learner bug:** noisy order cues overwrote what the feedback had said, so
+  the curve fell after day 2. Fixed: an axis the feedback named is no longer moved by cues.
+  The fixed run is the one above.
+- **Caveats:** the learner is scripted. The score includes a designed satisfaction penalty
+  (design choice (a); in-game consequences (b) remain the robustness variant).
+
 ### 3.32 Plan v5 V0 (preferences, no shift plan): fails at every λ (2026-12-01)
 Built: `coop.preferences` (8 partners, satisfaction judge, day feedback) and `coop.pref_v0`
 (steady-based egos with right / wrong / fixed beliefs, reactive set, scripted Bayesian

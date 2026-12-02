@@ -27,6 +27,18 @@ revised design are built (`coop.preferences`, `coop.pref_v0`).
   preferences, not in efficiency.
 - §2.1 below is kept for the record but is **not built**.
 
+## Revision 2 (2026-12-02): frequent preference axes
+
+Revision 1's axes (urgent / full utensil / prepared, tied to v3's rare context events) failed
+V0 at every λ (`RESEARCH_STATUS.md` §3.32): too few situations per shift, so knowing the poles
+changed little. Revision 2 uses situations that recur many times per shift (`coop.preferences`):
+- `orders`: which open order is the partner's;
+- `station`: which side's pot, oven, board and blender are the partner's;
+- `plating`: whether to plate the partner's finished dishes.
+
+V0 passes at λ 10 and 20, with a staircase learning curve for the scripted learner
+(§3.33).
+
 This plan would replace v4's partner model (§2), egos (§4) and validation (§5–7). From v4
 it keeps the no-API rule for validation and the twin-first, LLM-partner-second order.
 From v3 it keeps the environment additions (order timers, context features, deadlock
