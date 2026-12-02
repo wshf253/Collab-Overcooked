@@ -1153,8 +1153,11 @@ Does the partner add anything, without any partner learning? Config
   `oracle: other` gives the opposite partner's.
 - **Knowledge probe:** one question per axis (`preferences.PROBE`), with "I don't know yet" as
   an option. Exposure is the number of situations of each axis so far.
-- **Swap control:** `swap_other` gets the files and feedback of the opposite partner (every
-  pole flipped; the donors are listed in the config).
+- **Swap control:** `swap_other` starts each day with the file of the opposite partner (every
+  pole flipped; the donors are listed in the config). With `memory_source.eval: donor`, its
+  held-out episodes and probe also use that file. The default `own` uses the file its day-end
+  rewrite made from its own partner's feedback, which made the control look as good as
+  `memory_fb` on held-out episodes in the first run.
 - **Report:** `coop.learning` adds the violations per episode by axis and the deliveries
   score, per condition and day, for held-out and interaction episodes.
 

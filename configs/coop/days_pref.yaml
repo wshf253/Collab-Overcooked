@@ -10,7 +10,8 @@
 #   tom_struct   no memory across episodes or days (within-episode reading only)
 #   memory_fb    structured partner file rewritten daily + the partner's day feedback
 #   latest_fb    only the previous day's feedback
-#   swap_other   memory_fb's files and feedback from the opposite partner (every pole flipped)
+#   swap_other   each morning memory_fb's file from the opposite partner (every pole flipped);
+#                held-out episodes and probe on that file (eval: donor)
 #   oracle       told the partner's preferences in advance (upper bound)
 # Pilot: --conditions tom_struct memory_fb swap_other oracle
 # Analyse: python -m coop.learning outputs/days_pref
@@ -73,6 +74,7 @@ conditions:
     memory_source:
       type: swap
       from: memory_fb
+      eval: donor      # held-out episodes and probe on the donor's file (not its own day-end rewrite)
       donors:
         you_newest_home_left_plate_mine: you_oldest_home_right_hands_off
         you_newest_home_left_hands_off: you_oldest_home_right_plate_mine

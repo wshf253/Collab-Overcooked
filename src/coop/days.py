@@ -213,6 +213,8 @@ class DaysConfig:
                 continue
             if src.get("type") not in ("swap", "placebo"):
                 raise ValueError(f"condition {name!r}: memory_source type must be 'swap' or 'placebo'")
+            if src.get("eval", "own") not in ("own", "donor"):
+                raise ValueError(f"condition {name!r}: memory_source eval must be 'own' or 'donor'")
             if src.get("donor", "card") not in ("card", "seed"):
                 raise ValueError(f"condition {name!r}: memory_source donor must be 'card' or 'seed'")
             if src.get("donor") == "seed" and len(self.run_seeds) < 2:
@@ -724,6 +726,13 @@ def run_one(cfg_dict: Dict[str, Any], out: str, condition: str, persona: str, ru
             if day > 0 and not cross_day:
                 return
             snap = agent.get_memory()
+            eval_mem = snap
+            src = cfg.memory_source(condition)
+            if src and src.get("eval") == "donor" and day >= 1:
+                # The control's held-out episodes and probe use the memory it is given (the donor's
+                # file after this day), not the file its own day-end rewrite made from its own
+                # partner's feedback. Default ("own"): the old behaviour.
+                eval_mem = dict(snap, **given_memory(cfg, Path(out), condition, persona, run_seed, day + 1, 1))
             for e in range(1, cfg.eval_episodes + 1):
                 d = eval_dir_for(run_dir, day, e)
                 if (d / "summary.json").exists():
@@ -731,11 +740,11 @@ def run_one(cfg_dict: Dict[str, Any], out: str, condition: str, persona: str, ru
                     continue
                 if d.exists():
                     shutil.rmtree(d)
-                agent.set_memory(snap)
+                agent.set_memory(eval_mem)
                 with contextlib.redirect_stdout(sink()):
                     summary = play_episode(cfg, agent, persona, run_seed, day, e, d, kind="eval")
                 evals.append(_metrics(summary))
-            agent.set_memory(snap)
+            agent.set_memory(eval_mem)
             probe_path = run_dir / f"day{day:02d}" / "knowledge_probe.json"
             if cfg.knowledge_probe and hasattr(agent, "knowledge_probe") and not probe_path.exists() \
                     and getattr(agent, "kitchen", None) is not None and cfg.partner_type() != "scripted":

@@ -241,6 +241,40 @@ The code differs: the new probe has a pace line and new options, which also chan
     an absent partner on this map. `tom_memory` gains +15 with it and swap loses that (−14.5). The
     likely lesson in the notes is "do everything yourself".
 
+### 3.36 First Qwen learning result on preference partners (`days_pref`, 2026-12-03)
+Qwen ego, the preference twin, 8 partners × 2 seeds, 5 days × 3 episodes, team score =
+deliveries − 10 × violations.
+
+**Interaction episodes, condition minus `tom_struct` (paired over 16 runs):**
+
+| condition | day 1 | day 2 | day 3 | day 4 | day 5 | days 1–5 |
+|---|---|---|---|---|---|---|
+| memory_fb | +1 ± 7 | **+94 ± 10** | +67 ± 18 | +68 ± 17 | +97 ± 17 | **+66 ± 10** |
+| oracle | +68 ± 17 | +95 ± 9 | +72 ± 18 | +66 ± 17 | +64 ± 23 | +73 ± 11 |
+| swap_other | +6 ± 10 | −42 ± 16 | −13 ± 11 | −31 ± 16 | +10 ± 14 | **−14 ± 7** |
+
+- **Partner-specific learning across days, for the first time in this project.**
+  - `memory_fb` is equal to `tom_struct` on day 1 (no memory yet). From day 2 it is +94,
+    at the oracle's level.
+  - The opposite partner's memory makes things worse than no memory (−14), so
+    `memory_fb` − `swap_other` is about +80.
+  - Positive for 8 of 8 partners (+23 to +132).
+- **The mechanism is one axis, learned from one complaint.**
+  - Station violations fall from 6.3 to 1.2 per episode after the day-1 feedback, which
+    named the station for most runs.
+  - Order violations change little (4.2 → 3.7) and plating not at all (about 1.5). Even the
+    oracle leaves orders (3.1) and plating (1.4) high.
+  - So Qwen acts on "don't use pot0 …" (a named utensil), not on "take the newest order" or
+    "plate my dishes", even when told up front. That is a knowing–doing gap, and why the
+    curve is one step rather than a staircase.
+- **Probe:** `memory_fb` 42% → 73–77% from day 2; `swap_other` 35–50%.
+- **Held-out episodes:** `memory_fb` − `tom_struct` days 1–5 +49.5 ± 10.7; oracle +65 ± 17.
+  `swap_other` looked as good as `memory_fb` (+60). That was an artefact: its held-out
+  episodes ran on its day-end file, which its own partner's feedback had already corrected.
+  Fixed for new runs (`memory_source.eval: donor`: held-out and probe on the donor's file).
+- **Day 0:** the memory conditions start 14–23 below `tom_struct` before any memory exists
+  (the daily-memory prompt costs something), as in the earlier pilots.
+
 ### 3.35 Single agent vs collaborative agent (`coop.solo`, 2026-12-02)
 The same episodes are played solo (an idle cook in the partner slot) and with a working
 partner, without partner learning. Scripted steady ego, 16 seeds, `days_pref` kitchen and
