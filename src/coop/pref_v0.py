@@ -114,6 +114,7 @@ class Learner:
     def __init__(self, value: Dict[Tuple[str, str], float]):
         self.value = value                                      # (ego card, partner) -> mean team score
         self.p_b = {a: 0.5 for a in AXES}                       # P(pole B) per axis
+        self.known: set = set()                                 # axes the day feedback named
 
     def belief(self) -> Dict[str, float]:
         out = {}
@@ -130,7 +131,7 @@ class Learner:
         return max(egos, key=lambda e: sum(w * self.value[(e, p)] for p, w in b.items()))
 
     def cue(self, axis: str, pole: str) -> None:
-        if axis not in CUE_LIK:
+        if axis not in CUE_LIK or axis in self.known:       # what the partner said beats noisy cues
             return
         hit, miss = CUE_LIK[axis]
         lb, la = (hit, miss) if pole == AXES[axis][1] else (miss, hit)    # P(cue | B), P(cue | A)
@@ -140,6 +141,7 @@ class Learner:
     def feedback(self, fb: Dict[str, Any]) -> None:
         if fb.get("axis"):
             self.p_b[fb["axis"]] = 1.0 if fb["pole"] == AXES[fb["axis"]][1] else 0.0
+            self.known.add(fb["axis"])
 
 
 def _learner_job(arg):
