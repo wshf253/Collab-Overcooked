@@ -3,18 +3,18 @@
 
     PYTHONPATH=src:lib/overcooked_ai python -m coop.pref_v0 --out outputs/pref_v0 --workers 4
 
-Partners: the 8 pole combinations (``coop.preferences``), each played by the v4 ``whole`` twin
-with the matching adherence. Egos:
+Partners: the 8 pole combinations (``coop.preferences``, revision 2: orders, station,
+plating), each played by the ``whole`` twin with the behaviour of its poles. Egos:
 
-* ``card:<partner>``: a steady ego acting on that partner's preferences (``pref_ego``). The
+* ``card:<partner>``: a steady ego acting on that partner's preferences (``preferences.make_ego``). The
   true partner's is ``informed``; with one axis flipped it is ``wrong:<axis>``; the one with
   the best mean over all partners on the calibration seeds is ``best_fixed`` (no partner
   knowledge). All share the steady base, so they differ only in how they treat preferences;
 * the reactive set of v4 V0 (``steady``, ``always/never_take_urgent``, ``wait_and_see:k``);
 * ``bayes_learner``: a belief over the 8 partners (independent axes, uniform prior). Each
   episode it plays the card with the best expected score under its belief (the value table is
-  the ego x partner crossover on the calibration seeds). After each episode it updates on the
-  partner's flexible responses it saw (in view); after each day on the day feedback, which
+  the ego x partner crossover on the calibration seeds). After each episode it updates on noisy
+  cues from what it saw the partner do (``CUE_LIK``); after each day on the day feedback, which
   names at most one violated pole. 5 days x 3 episodes, a fresh learner per (partner, seed).
 
 Team score = deliveries - lam x violations. The scripted egos do not depend on ``lam``, so
@@ -32,18 +32,21 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .preferences import AXES, all_partners, day_feedback, flip, partner_card, partner_name
+from .preferences import AXES, all_partners, day_feedback, flip, make_ego, make_partner, partner_name, poles_of
 
 MENU = ["boiled_potato_slices", "baked_carrot_soup", "sliced_carrot_and_potato_stew"]
 REF = {"boiled_potato_slices": 48, "baked_carrot_soup": 68, "sliced_carrot_and_potato_stew": 57.5}
-MODE_POLE = {("on_urgent", "takes"): ("urgent", "leave_it"), ("on_blocked", "clears"): ("full_utensil", "dont_touch"),
-             ("on_prep_ready", "switches"): ("prepared", "leave_them")}
-CUE_TRUE, CUE_FALSE = 0.9, 0.05      # P(seen flexible response | pole B), P(... | pole A)
+# Cues the scripted learner gets from what it saw the partner do (in its view): which side's
+# utensil the partner loaded (station; it may use the other side when its own is busy), which
+# order it worked on (orders; it takes the other one when the ego is on its own). Likelihood
+# of the cue under the pole it points to vs the other pole. Plating gives no cue: only the
+# day feedback reveals it.
+CUE_LIK = {"station": (0.85, 0.15), "orders": (0.7, 0.3)}
 
 
 def settings(args=None) -> Dict[str, Any]:
     s = {"layout": "open_ing2_env", "menu": MENU, "horizon": 300, "open_orders": 2, "view_radius": 2,
-         "deadlines": {"slack": 2.0, "reference": REF, "urgent_steps": 25, "expiry_penalty": 20}, "window": 20}
+         "deadlines": {"slack": 2.0, "reference": REF, "urgent_steps": 25, "expiry_penalty": 20}, "window": 15}
     if args is not None:
         s["deadlines"] = dict(s["deadlines"], slack=args.slack, urgent_steps=args.urgent_steps,
                               expiry_penalty=args.expiry_penalty)
@@ -51,54 +54,8 @@ def settings(args=None) -> Dict[str, Any]:
     return s
 
 
-def pref_ego(poles: Dict[str, str], menu: List[str], name: str = "pref_ego"):
-    """A steady ego (does whatever is needed next, v4 reactive ``steady``) that acts on beliefs
-    about the partner's preferences at the three situations (``coop.preferences``): a "do it"
-    pole puts those jobs first, a "don't" pole removes them. Ownership comes from what the ego
-    saw (the tracker of ``RulePlayer``), not from the full state."""
-    from .context_partner import COOK_KINDS, ContextPlayer
-
-    class PrefEgo(ContextPlayer):
-        def _jobs(self):
-            jobs = super()._jobs()
-            if self.rt is None or not self.state.order_list or not jobs:
-                return jobs
-            ctx = self._context()
-            urgent = [u for u in ctx["urgent"] if u != self._self_on()]
-            if urgent:
-                serve = [j for j in jobs if self._serves(j, urgent[0])]
-                if self.poles["urgent"] == "take_over" and serve:
-                    return serve
-                if self.poles["urgent"] == "leave_it":
-                    jobs = [j for j in jobs if not self._serves(j, urgent[0])]
-            take_out = lambda j: (j.pos is not None and self.kind_at.get(j.pos) in COOK_KINDS and self._theirs_item(j)
-                                  and j.kind in ("bring", "plate", "unload", "clear", "supply_dish"))
-            if self.poles["full_utensil"] == "clear_it":
-                # only in the judged situation: a kind is blocked (every utensil of it busy)
-                first = [j for j in jobs if take_out(j) and self.kind_at.get(j.pos) in ctx["blocked"]]
-                if first:
-                    return first
-            else:
-                jobs = [j for j in jobs if not take_out(j)]
-            prepared = lambda j: (j.kind == "bring" and j.pos is not None and self._theirs_item(j)
-                                  and j.item in self.recipes and self.kind_at.get(j.pos) not in COOK_KINDS)
-            if self.poles["prepared"] == "use_them":
-                # only in the judged situation: the partner's prepared items for a dish have waited
-                first = [j for j in jobs if prepared(j) and self._dishes(j) & set(ctx["prep_ready"])]
-                if first:
-                    return first
-            else:
-                jobs = [j for j in jobs if not prepared(j)]
-            return jobs
-
-    ego = PrefEgo([], menu, "ego", "steady", name=name, near_cooking=True)
-    ego.poles = dict(poles)
-    return ego
-
-
 def play(s: Dict[str, Any], partner: Dict[str, str], ego: str, seed: int) -> Dict[str, Any]:
     """One episode; ``ego`` is ``card:<name>`` or a reactive policy name."""
-    from .context_partner import ContextPlayer
     from .env import ContinuousOrderEnv
     from .kitchen import Kitchen
     from .preferences import SatisfactionJudge
@@ -107,43 +64,38 @@ def play(s: Dict[str, Any], partner: Dict[str, str], ego: str, seed: int) -> Dic
                              deadlines=s["deadlines"], order_mode="controlled")
     with contextlib.redirect_stdout(io.StringIO()):
         start = env.reset(seed)
-    card = partner_card(partner)
-    twin = ContextPlayer(card.rules, s["menu"], "partner", "card", name=card.name, near_cooking=True, latent=card.latent)
+    twin = make_partner(partner, s["menu"], partner_name(partner))
     if ego.startswith("card:"):
-        player = pref_ego(_poles_of(ego[5:]), s["menu"], ego)
+        player = make_ego(poles_of(ego[5:]), s["menu"], ego)
     else:
         player = _ctx_ego(ego, {}, None, s["menu"])
     player.reset(env.mdp, 0, seed, view_radius=s["view_radius"])
     twin.reset(env.mdp, 1, seed, view_radius=s["view_radius"])
-    judge = SatisfactionJudge(Kitchen(env.mdp, 0, start), partner, 0, 1, s["open_orders"],
-                              s["deadlines"]["urgent_steps"], s["window"])
-    judge.observe(0, None, start)
+    kit = Kitchen(env.mdp, 0, start)
+    judge = SatisfactionJudge(kit, partner, 0, 1, s["open_orders"], s["window"])
+    from .preferences import _parse, home_set
+    left, right = home_set(kit, "home_left"), home_set(kit, "home_right")
+    cues: List[Tuple[str, str]] = []
     while not env.done:
         t, pre = env.t, env.state
         moves = [player.act(pre, t), twin.act(pre, t)]
         with contextlib.redirect_stdout(io.StringIO()):
             env.step([m[0] for m in moves], [m[1] for m in moves])
         judge.observe(t, pre, env.state)
+        verb, args = _parse((env.state.ml_actions or [None, None])[1])
+        if verb == "put_obj_in_utensil" and args and twin._in_other_view():
+            if args[0] in left:
+                cues.append(("station", "home_left"))
+            elif args[0] in right:
+                cues.append(("station", "home_right"))
     judge.finish()
     summ = env.summary()
-    cues = [MODE_POLE[(d["rule"], d["mode"])] for d in twin.decision_log
-            if (d["rule"], d.get("mode")) in MODE_POLE and d.get("in_other_view")]
+    for d in twin.decision_log:          # which order the partner chose, when the ego saw it
+        if d.get("in_other_view") and d["job"].get("order") is not None:
+            cues.append(("orders", "you_newest" if d["job"]["order"] == 0 else "you_oldest"))
     return {"deliveries": summ["score"], "violations": judge.summary()["by_axis"], "events": dict(judge.summary()["events"]),
             "expired": summ.get("orders_expired", 0), "guards": len(twin.guards),
             "violation_list": judge.violations, "cues": cues}
-
-
-_POLE_NAMES = {p: a for a, ps in AXES.items() for p in ps}
-
-
-def _poles_of(name: str) -> Dict[str, str]:
-    """``take_over_dont_touch_use_them`` -> poles (pole names contain underscores)."""
-    out, rest = {}, name
-    for a, ps in AXES.items():
-        p = next(p for p in ps if rest.startswith(p))
-        out[a] = p
-        rest = rest[len(p):].lstrip("_")
-    return out
 
 
 def team(r: Dict[str, Any], lam: float) -> float:
@@ -177,9 +129,13 @@ class Learner:
         egos = sorted({e for e, _ in self.value})
         return max(egos, key=lambda e: sum(w * self.value[(e, p)] for p, w in b.items()))
 
-    def cue(self, axis: str) -> None:
+    def cue(self, axis: str, pole: str) -> None:
+        if axis not in CUE_LIK:
+            return
+        hit, miss = CUE_LIK[axis]
+        lb, la = (hit, miss) if pole == AXES[axis][1] else (miss, hit)    # P(cue | B), P(cue | A)
         pb = self.p_b[axis]
-        self.p_b[axis] = pb * CUE_TRUE / (pb * CUE_TRUE + (1 - pb) * CUE_FALSE)
+        self.p_b[axis] = min(0.999, max(0.001, pb * lb / (pb * lb + (1 - pb) * la)))
 
     def feedback(self, fb: Dict[str, Any]) -> None:
         if fb.get("axis"):
@@ -197,8 +153,8 @@ def _learner_job(arg):
             r = play(s, partner, f"card:{ego}", seed * 1000 + day * 10 + ep)
             out.append({"day": day, "ep": ep, "ego": ego, "informed": ego == partner_name(partner),
                         "deliveries": r["deliveries"], "violations": r["violations"], "cues": r["cues"]})
-            for axis, _pole in set(r["cues"]):
-                ln.cue(axis)
+            for axis, pole in r["cues"][:40]:      # at most 40 cues per episode
+                ln.cue(axis, pole)
             viol += r["violation_list"]
         fb = day_feedback(viol)
         out[-1]["feedback"] = fb
@@ -343,7 +299,7 @@ def main(argv=None):
     ap.add_argument("--slack", type=float, default=2.0)
     ap.add_argument("--urgent-steps", type=int, default=25)
     ap.add_argument("--expiry-penalty", type=float, default=20)
-    ap.add_argument("--window", type=int, default=20)
+    ap.add_argument("--window", type=int, default=15)
     ap.add_argument("--workers", type=int, default=1)
     args = ap.parse_args(argv)
     rep = run(args.out, args.seeds, args.eval_seeds, args.episodes, args.days, args.lams, args.workers, settings(args))

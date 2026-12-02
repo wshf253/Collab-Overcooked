@@ -1,4 +1,4 @@
-"""Plan v5: partner preferences, the satisfaction judge, day feedback, the learner and V0."""
+"""Plan v5 (revision 2): partner preferences, the satisfaction judge, day feedback, the learner, V0."""
 import contextlib
 import io
 import sys
@@ -12,73 +12,93 @@ from overcooked_ai_py.mdp.overcooked_mdp import ObjectState  # noqa: E402
 
 from coop.env import ContinuousOrderEnv  # noqa: E402
 from coop.kitchen import Kitchen  # noqa: E402
-from coop.preferences import (AXES, SatisfactionJudge, all_partners, day_feedback, flip, partner_card,  # noqa: E402
-                              partner_name)
+from coop.preferences import (AXES, SatisfactionJudge, all_partners, day_feedback, flip, home_set,  # noqa: E402
+                              partner_name, poles_of)
 from coop import pref_v0  # noqa: E402
 
 MENU = ["boiled_potato_slices", "baked_carrot_soup", "sliced_carrot_and_potato_stew"]
 
 
+def kitchen():
+    env = ContinuousOrderEnv(MENU, layout="open_ing2_env", open_orders=2, order_mode="controlled")
+    with contextlib.redirect_stdout(io.StringIO()):
+        s0 = env.reset(0)
+    return Kitchen(env.mdp, 0, s0), s0
+
+
 class PartnerTests(unittest.TestCase):
-    def test_eight_partners_and_their_cards(self):
+    def test_partners_names_and_homes(self):
         ps = all_partners()
         self.assertEqual(len({partner_name(p) for p in ps}), 8)
-        p = {"urgent": "take_over", "full_utensil": "dont_touch", "prepared": "use_them"}
-        card = partner_card(p)
-        self.assertEqual([r.label() for r in card.rules],
-                         ["default_work(mode=whole)", "on_urgent(mode=keeps)", "on_blocked(mode=clears)",
-                          "on_prep_ready(mode=continues)"])
-        self.assertEqual(card.latent["poles"], p)
-        self.assertEqual(flip(p, ["urgent"])["urgent"], "leave_it")
-        self.assertEqual(pref_v0._poles_of(partner_name(p)), p)
+        for p in ps:
+            self.assertEqual(poles_of(partner_name(p)), p)
+        self.assertEqual(flip(ps[0], ["station"])["station"], "home_right")
+        k, _ = kitchen()
+        left, right = home_set(k, "home_left"), home_set(k, "home_right")
+        self.assertFalse(left & right)
+        self.assertEqual(sorted(k.kind_of[u] for u in left), sorted(k.kind_of[u] for u in right))
+        self.assertIn("pot0", left)
+        self.assertIn("pot1", right)
 
     def test_day_feedback_names_one_violation(self):
         self.assertEqual(day_feedback([])["axis"], None)
-        v = [{"axis": "urgent", "pole": "leave_it"}, {"axis": "prepared", "pole": "use_them"},
-             {"axis": "prepared", "pole": "use_them"}]
+        v = [{"axis": "orders", "pole": "you_newest"}, {"axis": "station", "pole": "home_left"},
+             {"axis": "station", "pole": "home_left"}]
         fb = day_feedback(v)
-        self.assertEqual((fb["axis"], fb["pole"]), ("prepared", "use_them"))
-        for word in ("prepared", "use_them", "axis"):
+        self.assertEqual((fb["axis"], fb["pole"]), ("station", "home_left"))
+        for word in ("station", "home_left", "axis"):
             self.assertNotIn(word, fb["text"])
 
 
 class JudgeTests(unittest.TestCase):
     def setUp(self):
-        env = ContinuousOrderEnv(MENU, layout="open_ing2_env", open_orders=2, order_mode="controlled")
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.s0 = env.reset(0)
-        self.k = Kitchen(env.mdp, 0, self.s0)
-        self.pot = self.k.utensils["pot0"]
+        self.k, self.s0 = kitchen()
 
-    def states(self):
-        """partner loads pot0; it finishes; the ego takes the food out."""
-        s1 = self.s0.deepcopy()
-        s1.objects[self.pot] = ObjectState("soup", "semi-finished", self.pot, (["potato_slices"], 1, 0))
-        s1.ml_actions = [None, "put_obj_in_utensil(pot0)"]
-        s2 = s1.deepcopy()
-        s2.objects[self.pot] = ObjectState("soup", "finished", self.pot, ("boiled_potato_slices", 1, 30))
-        s2.ml_actions = [None, None]
-        s3 = s2.deepcopy()
-        del s3.objects[self.pot]
-        s3.ml_actions = ["pickup(boiled_potato_slices, pot0)", None]
-        return [self.s0, s1, s2, s3]
-
-    def run_judge(self, pole):
-        poles = {"urgent": "leave_it", "full_utensil": pole, "prepared": "leave_them"}
-        j = SatisfactionJudge(self.k, poles, 0, 1, 2, 25)
-        ss = self.states()
-        j.observe(0, None, ss[0])
-        for t in range(1, len(ss)):
-            j.observe(t, ss[t - 1], ss[t])
+    def run_states(self, poles, states, window=15):
+        j = SatisfactionJudge(self.k, poles, 0, 1, 2, window)
+        j.observe(0, None, states[0])
+        for t in range(1, len(states)):
+            j.observe(t, states[t - 1], states[t])
         return j
 
-    def test_dont_touch_counts_a_take_out(self):
-        j = self.run_judge("dont_touch")
-        self.assertEqual(j.summary()["by_axis"]["full_utensil"], 1)
-        self.assertEqual(j.violations[0]["pole"], "dont_touch")
+    def load(self, prev, who, u, item="potato_slices"):
+        s = prev.deepcopy()
+        pos = self.k.utensils[u]
+        s.objects[pos] = ObjectState("soup", "semi-finished", pos, ([item], 1, 0))
+        s.ml_actions = [None, None]
+        s.ml_actions[who] = f"put_obj_in_utensil({u})"
+        s.players[who].held_object = None
+        return s
 
-    def test_clear_it_does_not_count_a_take_out(self):
-        self.assertEqual(self.run_judge("clear_it").summary()["violations"], 0)
+    def test_station_counts_loads_into_the_partners_utensils(self):
+        poles = {"orders": "you_newest", "station": "home_left", "plating": "hands_off"}
+        s1 = self.s0.deepcopy()
+        s1.players[0].held_object = ObjectState("potato_slices", "ingredient", s1.players[0].position)
+        s2 = self.load(s1, 0, "pot0")
+        self.assertEqual(self.run_states(poles, [self.s0, s1, s2]).summary()["by_axis"]["station"], 1)
+        s2 = self.load(s1, 0, "pot1")
+        self.assertEqual(self.run_states(poles, [self.s0, s1, s2]).summary()["by_axis"]["station"], 0)
+
+    def plating_states(self):
+        """the partner loads pot1; it finishes; then (optionally) the ego takes the food out."""
+        s1 = self.load(self.s0, 1, "pot1")
+        s2 = s1.deepcopy()
+        pos = self.k.utensils["pot1"]
+        s2.objects[pos] = ObjectState("soup", "finished", pos, ("boiled_potato_slices", 1, 30))
+        s2.ml_actions = [None, None]
+        s3 = s2.deepcopy()
+        del s3.objects[pos]
+        s3.ml_actions = ["pickup(boiled_potato_slices, pot1)", None]
+        return [self.s0, s1, s2, s3], [self.s0, s1, s2] + [s2.deepcopy() for _ in range(20)]
+
+    def test_plating_poles(self):
+        taken, left = self.plating_states()
+        hands_off = {"orders": "you_newest", "station": "home_left", "plating": "hands_off"}
+        plate_mine = dict(hands_off, plating="plate_mine")
+        self.assertEqual(self.run_states(hands_off, taken).summary()["by_axis"]["plating"], 1)
+        self.assertEqual(self.run_states(plate_mine, taken).summary()["by_axis"]["plating"], 0)
+        self.assertEqual(self.run_states(plate_mine, left).summary()["by_axis"]["plating"], 1)
+        self.assertEqual(self.run_states(hands_off, left).summary()["by_axis"]["plating"], 0)
 
 
 class LearnerTests(unittest.TestCase):
@@ -91,8 +111,11 @@ class LearnerTests(unittest.TestCase):
             ln.feedback({"axis": a, "pole": target[a]})
         self.assertEqual(ln.choose(), partner_name(target))
         ln2 = pref_v0.Learner(value)
-        ln2.cue("urgent")
-        self.assertGreater(ln2.p_b["urgent"], 0.9)
+        for _ in range(5):
+            ln2.cue("station", "home_right")
+        self.assertGreater(ln2.p_b["station"], 0.9)
+        ln2.cue("plating", "hands_off")             # no cue for plating
+        self.assertEqual(ln2.p_b["plating"], 0.5)
 
 
 class V0Tests(unittest.TestCase):

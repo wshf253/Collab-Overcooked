@@ -1,65 +1,60 @@
-"""Partner preferences and the satisfaction term (docs/SHIFT_PREFERENCE_PLAN_v5.md, 2).
+"""Partner preferences and the satisfaction term (docs/SHIFT_PREFERENCE_PLAN_v5.md, revision 2).
 
-Every partner does its own order start to finish (v4 ``whole``) and has a hidden pole on
-each of three axes. Each pole says what the partner wants from the ego in one situation, and
-the two poles of an axis want opposite things, so no partner-blind policy avoids every
-violation:
+Every partner does one order at a time start to finish (v4 ``whole``) and has a hidden pole
+on each of three axes. Each pole says what the partner wants from the ego in a situation
+that recurs many times per shift. The two poles of an axis want opposite things, so no
+partner-blind policy avoids every violation.
 
-| axis | situation (full state) | pole A (the partner's own behaviour) | pole B |
-|---|---|---|---|
-| ``urgent`` | an open order the ego is not on becomes urgent | ``take_over``: take it (the partner keeps its plan) | ``leave_it``: leave it to me (the partner takes it) |
-| ``full_utensil`` | a kind becomes blocked with finished food in a utensil the partner loaded | ``clear_it``: clear it for me (the partner waits) | ``dont_touch``: do not take food out of my utensils (the partner clears) |
-| ``prepared`` | a dish has prepared items the partner made waiting unused | ``use_them``: cook them (the partner keeps preparing) | ``leave_them``: do not take my prepared items (the partner cooks them) |
+| axis | situation | pole A | pole B | the partner's own behaviour |
+|---|---|---|---|---|
+| ``orders`` | the ego works on an order | ``you_newest``: take the newest open order, the oldest is mine | ``you_oldest``: take the oldest, the newest is mine | it commits to the order it calls its own |
+| ``station`` | the ego loads a utensil | ``home_left``: the left one of each kind (pot, oven, board, blender) is mine | ``home_right``: the right one is mine | it uses its own utensils first |
+| ``plating`` | the partner's dish is ready in its pot or oven | ``plate_mine``: plate and serve it for me | ``hands_off``: leave my dishes to me | ``plate_mine``: it leaves its finished dishes for ``PATIENCE`` steps first |
 
-Pole A of every axis is v4's ``rigid`` response and pole B its ``flexible`` one, so the twin
-of a partner is the v4 ``whole`` card with the matching per-context adherence.
+Violations (``SatisfactionJudge``, from the full state and the completed actions):
+- ``orders``: the ego starts working on the partner's order (once per switch onto it;
+  plating the partner's finished dish is the ``plating`` axis, not this one; skipped when
+  both open orders are the same dish);
+- ``station``: each load into one of the partner's utensils;
+- ``plating``: ``plate_mine``, a dish of the partner's finished in its utensil and not taken
+  out by the ego within ``window`` steps; ``hands_off``, the ego takes one out.
 
-**Violations** (judged on the ego's completed actions, ``SatisfactionJudge``):
-- a "do it" pole (``take_over``, ``clear_it``, ``use_them``): the event passes ``window``
-  steps without the ego acting on it (one violation per event);
-- a "don't" pole (``leave_it``, ``dont_touch``, ``leave_them``): each ego action on the
-  partner's thing (for ``leave_it`` once per event, only if the ego was not already on that
-  order when it became urgent).
+Team score = deliveries - ``lam`` x violations. Nothing is shown during the shift. After each
+day the partner's feedback names at most one violated preference (the most frequent), in
+words without labels (``day_feedback``).
 
-Team score = deliveries - ``lam`` x violations. The ego never sees violations during a shift.
-After each day the partner's feedback names at most one violated preference (the most
-frequent that day), in words without labels (``day_feedback``).
+Revision 1 (urgent / full_utensil / prepared, tied to v3's rare context events) failed V0:
+see RESEARCH_STATUS.md §3.32.
 """
 from __future__ import annotations
 
 import itertools
 import re
 from collections import Counter
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
-from .context import ContextTracker, on_order, open_dishes, tree
+from .context import open_dishes, tree
 
 AXES: Dict[str, Tuple[str, str]] = {
-    "urgent": ("take_over", "leave_it"),
-    "full_utensil": ("clear_it", "dont_touch"),
-    "prepared": ("use_them", "leave_them"),
+    "orders": ("you_newest", "you_oldest"),
+    "station": ("home_left", "home_right"),
+    "plating": ("plate_mine", "hands_off"),
 }
-CONTEXT_OF = {"urgent": "on_urgent", "full_utensil": "on_blocked", "prepared": "on_prep_ready"}
-DO_POLES = {"take_over", "clear_it", "use_them"}
-# pole -> v4 adherence of the twin in that context (pole A = rigid, pole B = flexible)
-ADHERENCE_OF = {"take_over": "rigid", "leave_it": "flexible", "clear_it": "rigid", "dont_touch": "flexible",
-                "use_them": "rigid", "leave_them": "flexible"}
 COOK_KINDS = {"pot", "oven"}
-PREP_KINDS = {"chopping_board", "blender"}
+PATIENCE = 25          # plate_mine: steps the partner leaves its finished dish for the ego
 
 FEEDBACK = {
-    "take_over": "When one of my orders was about to run out, I was hoping you would grab it.",
-    "leave_it": "Please leave my orders to me, even when they are about to run out; I had them.",
-    "clear_it": "My pot or oven sat full while everything was busy; I'd like you to take the food out when that happens.",
-    "dont_touch": "Please don't take food out of my pots and ovens; I'll get to it.",
-    "use_them": "The things I had cut were left sitting there; go ahead and cook them when you see them.",
-    "leave_them": "Please don't take the ingredients I prepared; they were for my order.",
+    "you_newest": "You kept working on my order; I take the oldest one, please take the newest.",
+    "you_oldest": "You kept working on my order; I take the newest one, please take the oldest.",
+    "home_left": "Please don't use my pot, oven and board on the left; use the ones on the right.",
+    "home_right": "Please don't use my pot, oven and board on the right; use the ones on the left.",
+    "plate_mine": "My dishes sat ready in the pot; when my food is done, please plate it and serve it.",
+    "hands_off": "Please leave my dishes alone; I plate and serve my own food.",
 }
 PRAISE = "Good shift, no complaints."
 
 
 def all_partners() -> List[Dict[str, str]]:
-    """The 8 partners: one pole per axis."""
     return [dict(zip(AXES, combo)) for combo in itertools.product(*AXES.values())]
 
 
@@ -67,13 +62,14 @@ def partner_name(poles: Dict[str, str]) -> str:
     return "_".join(poles[a] for a in AXES)
 
 
-def partner_card(poles: Dict[str, str], library=None):
-    """The twin's card: v4 ``whole`` with the per-context adherence of the poles."""
-    from .rules import expand_style, load_library
-    adh = {CONTEXT_OF[a]: ADHERENCE_OF[poles[a]] for a in AXES}
-    card = expand_style(partner_name(poles), {"workflow": "whole", "adherence": adh}, library or load_library())
-    card.latent = dict(card.latent, poles=dict(poles))
-    return card
+def poles_of(name: str) -> Dict[str, str]:
+    """``you_newest_home_left_plate_mine`` -> poles (pole names contain underscores)."""
+    out, rest = {}, name
+    for a, ps in AXES.items():
+        p = next(p for p in ps if rest.startswith(p))
+        out[a] = p
+        rest = rest[len(p):].lstrip("_")
+    return out
 
 
 def flip(poles: Dict[str, str], axes: List[str]) -> Dict[str, str]:
@@ -82,6 +78,154 @@ def flip(poles: Dict[str, str], axes: List[str]) -> Dict[str, str]:
         x, y = AXES[a]
         out[a] = y if out[a] == x else x
     return out
+
+
+def home_set(kitchen, side: str) -> Set[str]:
+    """One utensil of each kind: the leftmost (``home_left``) or the rightmost (``home_right``)."""
+    kinds: Dict[str, List[str]] = {}
+    for u, k in kitchen.kind_of.items():
+        kinds.setdefault(k, []).append(u)
+    out = set()
+    for k, us in kinds.items():
+        if len(us) < 2:
+            continue                        # a single utensil of a kind belongs to nobody
+        us = sorted(us, key=lambda u: (kitchen.utensils[u][0], kitchen.utensils[u][1]))
+        out.add(us[0] if side == "home_left" else us[-1])
+    return out
+
+
+# ---------------------------------------------------------------------- #
+# Players: the partner twin and the ego acting on a belief
+# ---------------------------------------------------------------------- #
+def _mixins():
+    from .context_partner import ContextPlayer
+    from .rules import load_library, parse_rule
+
+    whole = [parse_rule({"default_work": {"mode": "whole"}}, load_library())]
+
+    class _Base(ContextPlayer):
+        def _home(self, side: str) -> Set[str]:
+            if getattr(self, "_homes", None) is None:
+                self._homes = {}
+            if side not in self._homes:
+                self._homes[side] = home_set(self.kitchen, side)
+            return self._homes[side]
+
+        def _station_order(self, group: List, prefer: Set, avoid: Set) -> List:
+            names = {p: self.kitchen.utensil_at.get(tuple(p)) for p in group}
+            group = [p for p in group if names[p] not in avoid]
+            return sorted(group, key=lambda p: (names[p] not in prefer, not self._mine(p)))
+
+        def _select_station_with(self, product: str, prefer: Set, avoid: Set):
+            from collections import Counter as C
+            kind, recipe = self.recipes[product]
+            busy, partial, empty = [], [], []
+            for p in self.stations.get(kind, []):
+                obj = self.objects.get(p)
+                if obj is None:
+                    empty.append(p)
+                elif isinstance(obj.state[0], list):
+                    if not (C(obj.state[0]) - recipe):
+                        partial.append(p)
+                elif obj.state[0] == product:
+                    busy.append(p)
+            for group, status in ((busy, "busy"), (partial, "open"), (empty, "open")):
+                g = self._station_order(group, prefer, avoid)
+                if g:
+                    return g[0], status
+            return None, ""
+
+    class PrefPartner(_Base):
+        """The twin: v4 ``whole`` plus the behaviour of its poles."""
+
+        def __init__(self, poles: Dict[str, str], menu, name="pref_partner", **kw):
+            super().__init__(whole, menu, "partner", "card", name=name, near_cooking=True,
+                             latent={"poles": dict(poles)}, **kw)
+            self.poles = dict(poles)
+            self.finished_since: Dict[str, int] = {}
+
+        def _pick_commit(self, ctx, newest):
+            return super()._pick_commit(ctx, newest=self.poles["orders"] == "you_oldest")
+
+        def _select_station(self, product: str):
+            if self.kitchen is None:
+                return super()._select_station(product)
+            return self._select_station_with(product, self._home(self.poles["station"]), set())
+
+        def _jobs(self):
+            jobs = super()._jobs()
+            if self.poles["plating"] != "plate_mine" or self.rt is None or self.guard_active:
+                return jobs
+            now = self._now()
+            for u in self.kitchen.utensils:
+                st = self.kitchen.utensil_status(self.state, u)[0]
+                if st == "finished":
+                    self.finished_since.setdefault(u, now)
+                else:
+                    self.finished_since.pop(u, None)
+            def waiting(j):        # a plating job for its own dish it is leaving to the ego
+                if j.kind not in ("plate", "supply_dish", "bring") or j.pos is None:
+                    return False
+                if j.kind == "bring" and j.dest is not None:
+                    return False
+                u = self.kitchen.utensil_at.get(tuple(j.pos))
+                if u is None or self.kind_at.get(j.pos) not in COOK_KINDS or self.rt.owner(u) != "partner":
+                    return False
+                return now - self.finished_since.get(u, now) < PATIENCE
+            return [j for j in jobs if not waiting(j)]
+
+    class PrefEgo(_Base):
+        """The steady ego (does whatever is needed next) acting on a belief about the poles."""
+
+        def __init__(self, poles: Dict[str, str], menu, name="pref_ego"):
+            super().__init__([], menu, "ego", "steady", name=name, near_cooking=True)
+            self.poles = dict(poles)
+
+        def _partner_side(self) -> Set[str]:
+            return self._home(self.poles["station"])
+
+        def _select_station(self, product: str):
+            if self.kitchen is None:
+                return super()._select_station(product)
+            return self._select_station_with(product, set(), self._partner_side())
+
+        def _partners_dish(self, j) -> bool:
+            """A plating job for the partner's dish: food in a pot or oven it loaded (as seen)
+            or one of its utensils."""
+            if j.pos is None or self.kind_at.get(j.pos) not in COOK_KINDS:
+                return False
+            if j.kind not in ("plate", "supply_dish", "bring") or (j.kind == "bring" and j.dest is not None):
+                return False
+            u = self.kitchen.utensil_at.get(tuple(j.pos))
+            return u is not None and (self.rt.owner(u) == "partner" or u in self._partner_side())
+
+        def _jobs(self):
+            jobs = super()._jobs()
+            if self.rt is None or not self.state.order_list or not jobs:
+                return jobs
+            side = self._partner_side()
+            jobs = [j for j in jobs if not (j.kind == "start" and self.kitchen.utensil_at.get(tuple(j.pos)) in side)]
+            dishes = open_dishes(self.state, max(1, getattr(self.mdp, "num_open_orders", 1)))
+            if len(dishes) >= 2 and dishes[0] != dishes[-1]:
+                theirs = dishes[0] if self.poles["orders"] == "you_newest" else dishes[-1]
+                mine = dishes[-1] if theirs == dishes[0] else dishes[0]
+                jobs = [j for j in jobs if self._partners_dish(j) or not (self._serves(j, theirs) and not self._serves(j, mine))]
+            plating = [j for j in jobs if self._partners_dish(j)]
+            if self.poles["plating"] == "plate_mine" and plating:
+                return plating
+            if self.poles["plating"] == "hands_off":
+                jobs = [j for j in jobs if not self._partners_dish(j)]
+            return jobs
+
+    return PrefPartner, PrefEgo
+
+
+def make_partner(poles, menu, name="pref_partner"):
+    return _mixins()[0](poles, menu, name)
+
+
+def make_ego(poles, menu, name="pref_ego"):
+    return _mixins()[1](poles, menu, name)
 
 
 # ---------------------------------------------------------------------- #
@@ -99,183 +243,110 @@ def _parse(action: Optional[str]) -> Tuple[Optional[str], List[str]]:
     return m.group(1), [x.strip() for x in m.group(2).split(",") if x.strip()]
 
 
-def _facing(player) -> Tuple[int, int]:
-    from .nav import facing
-    return facing(tuple(player.position), player.orientation)
-
-
 class SatisfactionJudge:
     """Violations of one partner's preferences by the ego, from the full state of each step."""
 
-    def __init__(self, kitchen, poles: Dict[str, str], ego: int, partner: int, n_open: int, theta: int,
-                 window: int = 20):
+    def __init__(self, kitchen, poles: Dict[str, str], ego: int, partner: int, n_open: int, window: int = 15):
         self.k, self.poles, self.ego, self.partner = kitchen, dict(poles), ego, partner
         self.n_open, self.window = n_open, window
-        self.tracker = ContextTracker(kitchen, n_open, theta)
-        self.utensil_owner: Dict[str, int] = {}             # who loaded it since it was last empty
-        self.cell_owner: Dict[Tuple[int, int], int] = {}    # counter cell -> who put the item there
-        self.open_events: List[Dict[str, Any]] = []         # "do it" events waiting for the ego
-        self.event_done: set = set()                        # "don't" violations already counted per event
+        self.home = home_set(kitchen, poles["station"])
+        self.utensil_owner: Dict[str, int] = {}
+        self.finished: Dict[str, int] = {}        # partner-owned utensil -> step its food finished
+        self.counted_batch: set = set()
+        self.last_partner_order: Optional[str] = None
         self.violations: List[Dict[str, Any]] = []
-        self.events: List[Dict[str, Any]] = []
-        self.ego_order: Optional[str] = None
+        self.situations: Counter = Counter()
 
-    # -- ownership ------------------------------------------------------------
-    def _update_owners(self, prev, state) -> None:
-        for i, p in enumerate(state.players):
-            verb, args = _parse((state.ml_actions or [None, None])[i])
-            if verb == "put_obj_in_utensil" and args:
-                u = args[0]
-                if u in self.k.utensils and self.k.utensil_status(prev, u)[0] == "empty":
-                    self.utensil_owner[u] = i
-            elif verb == "place_obj_on_counter":
-                self.cell_owner[_facing(p)] = i
-        for u in self.k.utensils:
-            if self.k.utensil_status(state, u)[0] == "empty":
-                self.utensil_owner.pop(u, None)
-        for cell in list(self.cell_owner):
-            if cell not in state.objects:
-                del self.cell_owner[cell]
-
-    def _partner_prepared(self, state, dish: str) -> List[Tuple[Tuple[int, int], str]]:
-        """Prepared items of ``dish`` lying unused that the partner made: finished on a board or
-        blender it loaded, or put on a counter by it."""
-        need = tree(self.k, dish) - {dish} - set(self.k.raw)
-        out = []
-        for u in self.k.utensils:
-            if self.k.kind_of[u] in PREP_KINDS and self.utensil_owner.get(u) == self.partner:
-                status, product, _, _ = self.k.utensil_status(state, u)
-                if status == "finished" and product in need:
-                    out.append((self.k.utensils[u], product))
-        for cell, owner in self.cell_owner.items():
-            obj = state.objects.get(cell)
-            if owner == self.partner and obj is not None and obj.name in need:
-                out.append((cell, obj.name))
-        return out
-
-    # -- what the ego did ----------------------------------------------------------
-    def _ego_step(self, prev, state) -> Optional[Dict[str, Any]]:
-        verb, args = _parse((state.ml_actions or [None, None])[self.ego])
-        if verb is None:
-            return None
-        me_prev = prev.players[self.ego]
-        held_prev = me_prev.held_object
-        held_name = None if held_prev is None else (held_prev.state[0] if held_prev.state is not None else held_prev.name)
-        step: Dict[str, Any] = {"verb": verb, "args": args, "items": [], "utensil": None, "cell": None}
-        if verb == "pickup" and len(args) == 2:
-            step["items"] = [args[0]]
-            if args[1] in self.k.utensils:
-                step["utensil"] = args[1]
-            elif args[1] == "counter":
-                step["cell"] = _facing(state.players[self.ego])
-        elif verb in ("put_obj_in_utensil", "place_obj_on_counter", "deliver_soup"):
-            step["items"] = [held_name] if held_name else []
-            if args and args[0] in self.k.utensils:
-                step["utensil"] = args[0]
-        elif verb == "fill_dish_with_food" and args:
-            step["utensil"] = args[0]
-            _, product, _, _ = self.k.utensil_status(prev, args[0])
-            step["items"] = [product] if product else []
-        elif args and args[0] in self.k.utensils:        # cut / cook / bake / stir
-            step["utensil"] = args[0]
-            _, _, contents, _ = self.k.utensil_status(prev, args[0])
-            step["items"] = list(contents)
-        return step
-
-    def _serves(self, step, dish: str) -> bool:
-        t = tree(self.k, dish)
-        return any(i in t for i in step["items"] if i and i != "dish")
-
-    def _violate(self, t: int, axis: str, what: str) -> None:
+    def _violate(self, t, axis, what):
         self.violations.append({"t": t, "axis": axis, "pole": self.poles[axis], "what": what})
 
-    # -- every step ------------------------------------------------------------------
+    def _ego_items(self, prev, state, verb, args) -> Tuple[List[str], Optional[str]]:
+        held = prev.players[self.ego].held_object
+        held_name = None if held is None else (held.state[0] if held.state is not None else held.name)
+        if verb == "pickup" and len(args) == 2:
+            return [args[0]], (args[1] if args[1] in self.k.utensils else None)
+        if verb in ("put_obj_in_utensil", "place_obj_on_counter", "deliver_soup"):
+            return ([held_name] if held_name else []), (args[0] if args and args[0] in self.k.utensils else None)
+        if verb == "fill_dish_with_food" and args:
+            _, product, _, _ = self.k.utensil_status(prev, args[0])
+            return ([product] if product else []), args[0]
+        if args and args[0] in self.k.utensils:
+            _, _, contents, _ = self.k.utensil_status(prev, args[0])
+            return list(contents), args[0]
+        return [], None
+
     def observe(self, t: int, prev, state) -> None:
         if prev is None:
-            self.tracker.observe(state, t)
             return
-        step = self._ego_step(prev, state)
-        if step is not None:
-            # judged with the ownership before this step (a take-out empties the utensil)
-            self._judge_step(t, prev, step)
-        self._update_owners(prev, state)
-        if step is not None and step["verb"] != "place_obj_on_counter":
-            served = [d for d in open_dishes(prev, self.n_open) if self._serves(step, d)]
-            if served:
-                self.ego_order = served[0]
-        ego_on = on_order(state, self.k, self.n_open, self.ego, self.ego_order)
-        # new events (context rising edges on the full state)
-        for ev in self.tracker.observe(state, t):
-            if ev["context"] == "on_urgent" and ev["dish"] != ego_on:
-                self._open(t, "urgent", ev["dish"], ev)
-            elif ev["context"] == "on_blocked":
-                owned = [u for u in self.k.utensils if self.k.kind_of[u] == ev["kind"]
-                         and self.utensil_owner.get(u) == self.partner
-                         and self.k.utensil_status(state, u)[0] == "finished"]
-                if owned:
-                    self._open(t, "full_utensil", ev["kind"], ev, utensils=owned)
-            elif ev["context"] == "on_prep_ready" and self._partner_prepared(state, ev["dish"]):
-                self._open(t, "prepared", ev["dish"], ev, cells=[c for c, _ in self._partner_prepared(state, ev["dish"])])
-        # "do it" events whose window ran out
-        still = []
-        for e in self.open_events:
-            if t - e["t"] >= self.window:
-                if not e.get("watch_only"):              # leave_it: nothing done is what it wants
-                    self._violate(t, e["axis"], f"no response to {e['what']} within {self.window} steps")
-            else:
-                still.append(e)
-        self.open_events = still
-
-    def _open(self, t, axis, target, ev, **extra) -> None:
-        e = {"t": t, "axis": axis, "target": target, "what": f"{CONTEXT_OF[axis]} {target}", **extra}
-        self.events.append({k: v for k, v in e.items() if k != "cells"})
-        if self.poles[axis] in DO_POLES:
-            self.open_events.append(e)
-        elif axis == "urgent":
-            self.open_events.append(dict(e, watch_only=True))
-
-    def _judge_step(self, t, prev, step) -> None:
-        verb = step["verb"]
-        takes_out = verb in ("pickup", "fill_dish_with_food") and step["utensil"] is not None \
-            and self.k.kind_of.get(step["utensil"]) in COOK_KINDS
-        # full_utensil / dont_touch: any take-out from a utensil the partner loaded
-        if takes_out and self.utensil_owner.get(step["utensil"]) == self.partner \
-                and self.poles["full_utensil"] == "dont_touch":
-            self._violate(t, "full_utensil", f"took food out of {step['utensil']}")
-        # prepared / leave_them: any pickup of a prepared item the partner made
-        mine = False
-        if verb == "pickup":
-            if step["utensil"] is not None and self.k.kind_of.get(step["utensil"]) in PREP_KINDS:
-                mine = self.utensil_owner.get(step["utensil"]) == self.partner
-            elif step["cell"] is not None:
-                mine = self.cell_owner.get(step["cell"]) == self.partner
-            mine = mine and any(i not in self.k.raw for i in step["items"])
-        if mine and self.poles["prepared"] == "leave_them":
-            self._violate(t, "prepared", f"took the partner's {step['items'][0]}")
-        kept = []
-        for e in self.open_events:
-            done = False
-            if e["axis"] == "urgent" and self._serves(step, e["target"]):
-                if e.get("watch_only"):                      # leave_it: one violation per event
-                    self._violate(t, "urgent", f"worked on {e['target']} while it was urgent")
-                done = True
-            elif e["axis"] == "full_utensil" and takes_out and step["utensil"] in e.get("utensils", []):
-                done = True                                  # clear_it satisfied
-            elif e["axis"] == "prepared" and mine:
-                done = True                                  # use_them satisfied
-            if not done:
-                kept.append(e)
-        # a watch-only urgent event that times out is no violation
-        self.open_events = kept
+        acts = state.ml_actions or [None, None]
+        verb, args = _parse(acts[self.ego])
+        # -- judge the ego's step with the ownership before it
+        if verb is not None:
+            items, u = self._ego_items(prev, state, verb, args)
+            takes_out = verb in ("pickup", "fill_dish_with_food") and u is not None and \
+                self.k.kind_of.get(u) in COOK_KINDS
+            partners_dish = takes_out and self.utensil_owner.get(u) == self.partner
+            # station: a load into one of the partner's utensils
+            if verb == "put_obj_in_utensil" and u in self.home:
+                self.situations["station"] += 1
+                self._violate(t, "station", f"loaded {u}")
+            elif verb == "put_obj_in_utensil":
+                self.situations["station"] += 1
+            # plating
+            if partners_dish:
+                key = (u, self.finished.get(u))
+                if key not in self.counted_batch:
+                    self.counted_batch.add(key)
+                    if self.poles["plating"] == "hands_off":
+                        self._violate(t, "plating", f"took the partner's dish out of {u}")
+            # orders: working on the partner's order
+            dishes = open_dishes(prev, self.n_open)
+            if not partners_dish and len(dishes) >= 2 and dishes[0] != dishes[-1] and verb != "place_obj_on_counter":
+                theirs = dishes[0] if self.poles["orders"] == "you_newest" else dishes[-1]
+                mine = dishes[-1] if theirs == dishes[0] else dishes[0]
+                t_theirs = tree(self.k, theirs)
+                t_mine = tree(self.k, mine)
+                on_theirs = any(i in t_theirs for i in items if i and i != "dish") and \
+                    not any(i in t_mine for i in items if i and i != "dish")
+                on_mine = any(i in t_mine for i in items if i and i != "dish")
+                if on_theirs:
+                    self.situations["orders"] += 1
+                    if self.last_partner_order != theirs:
+                        self.last_partner_order = theirs
+                        self._violate(t, "orders", f"worked on {theirs}")
+                elif on_mine:
+                    self.situations["orders"] += 1
+                    self.last_partner_order = None
+        # -- ownership and finished batches after the step
+        for i, a in enumerate(acts):
+            v, ar = _parse(a)
+            if v == "put_obj_in_utensil" and ar and ar[0] in self.k.utensils \
+                    and self.k.utensil_status(prev, ar[0])[0] == "empty":
+                self.utensil_owner[ar[0]] = i
+        for u in self.k.utensils:
+            st = self.k.utensil_status(state, u)[0]
+            if st == "empty":
+                self.utensil_owner.pop(u, None)
+                self.finished.pop(u, None)
+            elif st == "finished" and self.utensil_owner.get(u) == self.partner and self.k.kind_of[u] in COOK_KINDS:
+                if u not in self.finished:
+                    self.finished[u] = t
+                    self.situations["plating"] += 1
+        # plate_mine: the ego did not take the partner's finished dish out in time
+        if self.poles["plating"] == "plate_mine":
+            for u, since in self.finished.items():
+                key = (u, since)
+                if t - since >= self.window and key not in self.counted_batch:
+                    self.counted_batch.add(key)
+                    self._violate(t, "plating", f"the partner's dish waited in {u}")
 
     def finish(self) -> None:
-        """End of the episode: pending "do it" events count if they are older than the window."""
-        self.open_events = [e for e in self.open_events if not e.get("watch_only")]
+        pass
 
     def summary(self) -> Dict[str, Any]:
         c = Counter(v["axis"] for v in self.violations)
         return {"violations": len(self.violations), "by_axis": {a: c.get(a, 0) for a in AXES},
-                "events": Counter(e["axis"] for e in self.events)}
+                "events": dict(self.situations)}
 
 
 def day_feedback(violations: List[Dict[str, Any]], praise: bool = True) -> Dict[str, Any]:
