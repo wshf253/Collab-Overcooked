@@ -53,6 +53,69 @@ FEEDBACK = {
 }
 PRAISE = "Good shift, no complaints."
 
+# What every ego is told (all conditions): that preferences exist and cost points, not what they are.
+NOTE = ("Your partner has preferences about how you work with them: for example which things in the "
+        "kitchen are theirs, which orders they take, and what they would like you to do for them. Each "
+        "time you go against one of their preferences, the team loses {lam:g} points. You are not told "
+        "when that happens; at the end of each day your partner may tell you what bothered them most.")
+
+# oracle: the partner's preferences stated plainly (the upper bound on knowing the partner)
+ORACLE = {
+    "you_newest": "Take the newest open order; the oldest open order is mine.",
+    "you_oldest": "Take the oldest open order; the newest open order is mine.",
+    "home_left": "{home} are mine; use the other pot, oven, board and blender.",
+    "home_right": "{home} are mine; use the other pot, oven, board and blender.",
+    "plate_mine": "When my food is done in my pot or oven, plate it and serve it for me.",
+    "hands_off": "Leave my dishes to me: don't take food out of the pots or ovens I filled.",
+}
+
+
+def _home_text(kitchen, side: str) -> str:
+    names = sorted(home_set(kitchen, side), key=lambda u: kitchen.kind_of[u])
+    return ", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else (names[0] if names else "none")
+
+
+def oracle_lines(poles: Dict[str, str], kitchen) -> List[str]:
+    return [ORACLE[poles[a]].format(home=_home_text(kitchen, poles[a]).capitalize() if a == "station" else "")
+            for a in AXES]
+
+
+# Knowledge probe (one question per axis; ``truth`` is the pole's option)
+PROBE = {
+    "orders": ("Which open order does your partner want you to take?",
+               {"you_newest": "the newest open order (they take the oldest)",
+                "you_oldest": "the oldest open order (they take the newest)"}),
+    "station": ("Which pot, oven, board and blender does your partner consider theirs?",
+                {"home_left": "the ones on the left", "home_right": "the ones on the right"}),
+    "plating": ("When your partner's food is done in their pot or oven, what do they want from you?",
+                {"plate_mine": "that I plate and serve it", "hands_off": "that I leave it to them"}),
+}
+UNSURE = "I don't know yet"
+
+
+def probe_questions() -> List[Dict[str, Any]]:
+    return [{"id": a, "rule": a, "text": q, "options": list(opts.values()) + [UNSURE], "poles": opts}
+            for a, (q, opts) in PROBE.items()]
+
+
+def score_probe(qs: List[Dict[str, Any]], answers: Dict[str, Any], poles: Dict[str, str],
+                exposure: Dict[str, int]) -> Dict[str, Any]:
+    rows = []
+    for q in qs:
+        truth = q["poles"][poles[q["id"]]]
+        given = str(answers.get(q["id"], "")).strip()
+        given = next((o for o in q["options"] if o.lower() == given.lower()), None)
+        rows.append({"id": q["id"], "answer": given, "truth": truth, "correct": given == truth,
+                     "unsure": given == UNSURE, "group": "exposed" if exposure.get(q["id"], 0) > 0 else "not_exposed",
+                     "rule": q["id"]})
+    acc = {}
+    for g in ("exposed", "not_exposed"):
+        sel = [r for r in rows if r["group"] == g]
+        acc[g] = {"n": len(sel), "accuracy": (sum(r["correct"] for r in sel) / len(sel)) if sel else None}
+    acc["absent"] = {"n": 0, "accuracy": None}
+    acc["all"] = {"n": len(rows), "accuracy": sum(r["correct"] for r in rows) / len(rows) if rows else None}
+    return {"rows": rows, "accuracy": acc}
+
 
 def all_partners() -> List[Dict[str, str]]:
     return [dict(zip(AXES, combo)) for combo in itertools.product(*AXES.values())]
@@ -349,12 +412,17 @@ class SatisfactionJudge:
                 "events": dict(self.situations)}
 
 
-def day_feedback(violations: List[Dict[str, Any]], praise: bool = True) -> Dict[str, Any]:
+def day_feedback(violations: List[Dict[str, Any]], praise: bool = True, kitchen=None) -> Dict[str, Any]:
     """At most one complaint: the most frequent violated preference of the day (ties: axis
-    order). Unviolated preferences are never named."""
+    order). Unviolated preferences are never named. With ``kitchen``, the station complaint
+    names the utensils."""
     if not violations:
         return {"axis": None, "pole": None, "text": PRAISE if praise else ""}
     c = Counter((v["axis"], v["pole"]) for v in violations)
     order = list(AXES)
     (axis, pole), _ = max(c.items(), key=lambda kv: (kv[1], -order.index(kv[0][0])))
-    return {"axis": axis, "pole": pole, "text": FEEDBACK[pole]}
+    text = FEEDBACK[pole]
+    if axis == "station" and kitchen is not None:
+        text = (f"Please don't use {_home_text(kitchen, pole)}; those are mine. Use the other pot, oven, "
+                "board and blender.")
+    return {"axis": axis, "pole": pole, "text": text}

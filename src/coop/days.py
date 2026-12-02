@@ -85,7 +85,7 @@ CONFIG_KEYS = {
 # Condition keys the runner handles (not passed to the agent).
 RUNNER_KEYS = ("memory_source", "feedback", "oracle")
 FEEDBACK_LEVELS = ("none", "specific")
-PARTNER_TYPES = ("scripted", "rule", "llm")
+PARTNER_TYPES = ("scripted", "rule", "llm", "preference")
 
 
 @dataclass
@@ -153,6 +153,13 @@ class DaysConfig:
         if ptype == "scripted":
             for p in self.personas:
                 persona_traits(p, self.custom_personas)     # raises on unknown names or bad traits
+        elif ptype == "preference":
+            # plan v5: personas are pole combinations (coop.preferences), the twin plays them
+            from .preferences import all_partners, partner_name
+            names = [partner_name(x) for x in all_partners()]
+            bad = [p for p in self.personas if p not in names]
+            if bad:
+                raise ValueError(f"preference personas must be among {names}, got {bad}")
         else:
             if not self.partner.get("cards"):
                 raise ValueError("partner.cards must name a persona-card file")
@@ -188,8 +195,9 @@ class DaysConfig:
             run = self.condition_runner(name)
             if run.get("feedback", "none") not in FEEDBACK_LEVELS:
                 raise ValueError(f"condition {name!r}: feedback must be one of {FEEDBACK_LEVELS}")
-            if run.get("feedback", "none") != "none" and self.partner_type() != "llm":
-                raise ValueError(f"condition {name!r}: daily feedback comes from the LLM partner (partner.type llm)")
+            if run.get("feedback", "none") != "none" and self.partner_type() not in ("llm", "preference"):
+                raise ValueError(f"condition {name!r}: daily feedback comes from the LLM partner (partner.type llm) "
+                                 "or the preference partner")
             if run.get("oracle") and self.partner_type() == "scripted":
                 raise ValueError(f"condition {name!r}: oracle needs persona cards")
         for name in self.conditions:
@@ -237,6 +245,8 @@ class DaysConfig:
         """Rule library and card file: part of the code version when the partner uses cards."""
         if self.partner_type() == "scripted":
             return []
+        if self.partner_type() == "preference":
+            return ["src/coop/preferences.py", "src/coop/context_partner.py"]
         return ["configs/coop/rules/library.yaml", str(self.partner["cards"])]
 
     def condition_agent(self, name: str) -> Dict[str, Any]:
@@ -366,6 +376,9 @@ def play_episode(cfg: DaysConfig, agent: Agent, persona: str, run_seed: int, day
                "horizon": cfg.horizon, "menu": normalize_menu(menu), "index": ego,
                "partner_index": other, "wrong_delivery_penalty": cfg.wrong_delivery_penalty,
                "open_orders": cfg.open_orders, "view_radius": cfg.view_radius}
+    prefs = cfg.partner_type() == "preference"
+    if prefs:          # every ego is told that preferences exist and what a violation costs
+        context["preferences"] = {"lam": float(cfg.partner.get("lam", 10))}
     partner, rules, traits = make_partner(cfg, persona, context)
     partner.reset(env.mdp, other, seed, view_radius=cfg.view_radius)    # same view rules for everyone
     evaluator = None
@@ -373,6 +386,11 @@ def play_episode(cfg: DaysConfig, agent: Agent, persona: str, run_seed: int, day
         evaluator = RuleEvaluator(rules, load_library(), Kitchen(env.mdp, ego, start), normalize_menu(menu),
                                   ego, other, cfg.open_orders, env.mdp, view_radius=cfg.view_radius,
                                   style=cfg.cards()[persona].latent is not None)
+    judge = None
+    if prefs:
+        from .preferences import SatisfactionJudge, poles_of
+        judge = SatisfactionJudge(Kitchen(env.mdp, ego, start), poles_of(persona), ego, other, cfg.open_orders,
+                                  int(cfg.partner.get("window", 15)))
     agent.begin_episode(env.mdp, ego, context)
     ep_dir.mkdir(parents=True, exist_ok=True)
     with open(ep_dir / "steps.jsonl", "w") as steps:
@@ -395,6 +413,8 @@ def play_episode(cfg: DaysConfig, agent: Agent, persona: str, run_seed: int, day
                 partner.observe(t, reward, info)
             if evaluator is not None:
                 evaluator.observe(t, pre, state, intents)
+            if judge is not None:
+                judge.observe(t, pre, state)
             steps.write(json.dumps({
                 "t": t, "order": order,
                 "actions": [_jsonable_action(m[0]) for m in moves], "params": [m[1] for m in moves],
@@ -411,11 +431,20 @@ def play_episode(cfg: DaysConfig, agent: Agent, persona: str, run_seed: int, day
     # The ego learns from what happened in the kitchen, never from the partner's
     # persona, traits or true jobs.
     public = {k: v for k, v in summary.items() if k != "persona"}
+    if judge is not None:
+        # plan v5: team score = deliveries - lam x violations. The ego never sees the
+        # violations or the penalised score during the day (``public`` keeps the deliveries).
+        judge.finish()
+        lam = float(cfg.partner.get("lam", 10))
+        sat = judge.summary()
+        summary["deliveries_score"] = summary["score"]
+        summary["satisfaction"] = dict(sat, lam=lam, list=judge.violations)
+        summary["score"] = summary["score"] - lam * sat["violations"]
     if kind == "interaction":
         agent.end_episode(dict(public, context=context))
     agent_log = agent.episode_log()
     probe = agent_log.get("probe") if isinstance(agent_log, dict) else None
-    psummary = partner.summary()
+    psummary = partner.summary() if hasattr(partner, "summary") else {}
     if traits is not None:
         # Scripted personas. Truth for this episode: avoids is asked only over utensils the
         # orders needed and both players can reach (from the map and orders, not the agent).
@@ -429,7 +458,11 @@ def play_episode(cfg: DaysConfig, agent: Agent, persona: str, run_seed: int, day
     if isinstance(agent_log, dict) and "usage" in agent_log:
         summary["llm_usage"] = dict(agent_log["usage"], invalid_actions=agent_log.get("invalid_actions"),
                                     fallbacks=agent_log.get("fallbacks"))
-    if cfg.partner_type() != "scripted":
+    if cfg.partner_type() == "preference":
+        summary["partner_type"] = "preference"
+        if hasattr(partner, "guards"):
+            summary["partner_guards"] = len(partner.guards)
+    elif cfg.partner_type() != "scripted":
         summary["partner_type"] = cfg.partner_type()
         summary["rules"] = evaluator.summary()
         if cfg.partner_type() == "llm":
@@ -442,7 +475,12 @@ def play_episode(cfg: DaysConfig, agent: Agent, persona: str, run_seed: int, day
             for j in evaluator.judgments:
                 f.write(json.dumps(asdict(j)) + "\n")
     (ep_dir / "summary.json").write_text(json.dumps(summary, indent=1))
-    if traits is not None:
+    if cfg.partner_type() == "preference":
+        from .preferences import poles_of
+        truth_doc = {"persona": persona, "index": other, "type": "preference", "poles": poles_of(persona),
+                     "summary": psummary, "events": partner.events, "trace": partner.trace,
+                     "decisions": getattr(partner, "decision_log", [])}
+    elif traits is not None:
         truth_doc = {"persona": persona, "index": other, "traits": asdict(traits),
                      "profile": truth, "avoid_options": avoid, "summary": psummary,
                      "events": partner.events, "trace": partner.trace}
@@ -463,6 +501,9 @@ def make_partner(cfg: DaysConfig, persona: str, context: Dict[str, Any]):
     if ptype == "scripted":
         traits = persona_traits(persona, cfg.custom_personas)
         return SimulatedHuman(traits, persona), None, traits
+    if ptype == "preference":
+        from .preferences import make_partner as make_pref_partner, poles_of
+        return make_pref_partner(poles_of(persona), list(normalize_menu(cfg.menu)), persona), None, None
     card = cfg.cards()[persona]
     k = cfg.partner.get("complexity")
     rules = card.active(k)
@@ -494,7 +535,13 @@ def resolve_agent_spec(cfg: DaysConfig, condition: str, persona: str) -> Dict[st
     (this persona's card), ``other`` (the next persona's card, or ``card: <name>``)."""
     spec = cfg.condition_agent(condition)
     oracle = cfg.condition_runner(condition).get("oracle")
-    if oracle:
+    if oracle and cfg.partner_type() == "preference":
+        from .preferences import all_partners, flip, oracle_lines, partner_name, poles_of
+        poles = poles_of(persona)
+        if oracle == "other":
+            poles = flip(poles, list(poles))
+        spec["oracle_wants"] = oracle_lines(poles, oracle_kitchen(cfg))
+    elif oracle:
         # The one exception to "the ego never sees the card": what the partner wants from it.
         # oracle: other (oracle_mismatched, plan v3 Gate 3): the next card's wants lines.
         card = cfg.cards()[persona]
@@ -692,9 +739,17 @@ def run_one(cfg_dict: Dict[str, Any], out: str, condition: str, persona: str, ru
             probe_path = run_dir / f"day{day:02d}" / "knowledge_probe.json"
             if cfg.knowledge_probe and hasattr(agent, "knowledge_probe") and not probe_path.exists() \
                     and getattr(agent, "kitchen", None) is not None and cfg.partner_type() != "scripted":
-                card = cfg.cards()[persona]
-                rules = card.active(cfg.partner.get("complexity"))
-                res = probe2.run(agent, cfg, rules, dict(exposure))
+                if cfg.partner_type() == "preference":
+                    from .preferences import poles_of, probe_questions, score_probe
+                    qs = probe_questions()
+                    ans = agent.knowledge_probe(qs)
+                    res = score_probe(qs, ans.get("answers") or {}, poles_of(persona), dict(exposure))
+                    res.update(questions=qs, prompt=ans.get("prompt"), reply=ans.get("reply"), error=ans.get("error"),
+                               exposure=dict(exposure))
+                else:
+                    card = cfg.cards()[persona]
+                    rules = card.active(cfg.partner.get("complexity"))
+                    res = probe2.run(agent, cfg, rules, dict(exposure))
                 probe_path.parent.mkdir(parents=True, exist_ok=True)
                 probe_path.write_text(json.dumps(dict(res, day=day), indent=1))
             agent.set_memory(snap)
@@ -726,11 +781,15 @@ def run_one(cfg_dict: Dict[str, Any], out: str, condition: str, persona: str, ru
                     if last:
                         feedback = None
                         if fb_level != "none":
-                            feedback = day_feedback_mod.for_day(cfg, persona, run_dir, day, run_seed)
+                            if cfg.partner_type() == "preference":
+                                feedback = preference_feedback(cfg, run_dir, day, day_results + [summary])
+                            else:
+                                feedback = day_feedback_mod.for_day(cfg, persona, run_dir, day, run_seed)
+                        seen = [public_summary(x) for x in day_results + [summary]]
                         if feedback is None:
-                            agent.end_day(day, day_results + [summary])
+                            agent.end_day(day, seen)
                         else:
-                            agent.end_day(day, day_results + [summary], feedback=feedback["text"])
+                            agent.end_day(day, seen, feedback=feedback["text"])
                         log = getattr(agent, "day_log", None)
                         if log:
                             (run_dir / f"day{day:02d}" / "consolidation.json").write_text(
@@ -738,6 +797,8 @@ def run_one(cfg_dict: Dict[str, Any], out: str, condition: str, persona: str, ru
                     (ep_dir / "memory_after.json").write_text(json.dumps(agent.get_memory()))
                 for rule, row in (summary.get("rules") or {}).items():
                     exposure[rule] = exposure.get(rule, 0) + row.get("exposure", 0)
+                for axis, n in ((summary.get("satisfaction") or {}).get("events") or {}).items():
+                    exposure[axis] = exposure.get(axis, 0) + n
                 day_results.append(summary)
                 episodes.append(_metrics(summary))
             if cfg.eval_episodes or cfg.knowledge_probe:
@@ -760,6 +821,32 @@ def run_one(cfg_dict: Dict[str, Any], out: str, condition: str, persona: str, ru
     return record
 
 
+def public_summary(summary: Dict[str, Any]) -> Dict[str, Any]:
+    """What the ego may see of an episode: plan v5's satisfaction term (violations and the
+    penalised score) is removed; the score is the deliveries. Other summaries are unchanged."""
+    if "satisfaction" not in summary:
+        return summary
+    out = {k: v for k, v in summary.items() if k not in ("satisfaction", "deliveries_score")}
+    out["score"] = summary["deliveries_score"]
+    return out
+
+
+def preference_feedback(cfg: DaysConfig, run_dir: Path, day: int, summaries: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Plan v5: the preference partner's day feedback, from the day's interaction episodes
+    (at most one complaint, ``coop.preferences.day_feedback``). Written once, read back on resume."""
+    path = run_dir / f"day{day:02d}" / "feedback.json"
+    if path.exists():
+        return json.loads(path.read_text())
+    from .preferences import day_feedback
+    violations = [v for s in summaries for v in (s.get("satisfaction") or {}).get("list", [])]
+    fb = day_feedback(violations, kitchen=oracle_kitchen(cfg))
+    out = {"day": day, "text": fb["text"], "ok": True, "axis": fb["axis"], "pole": fb["pole"],
+           "violations": len(violations), "checks": {"words": len(fb["text"].split()), "recitation": []}}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(out, indent=1))
+    return out
+
+
 def _metrics(summary: Dict[str, Any]) -> Dict[str, Any]:
     keys = ("day", "episode", "score", "orders_completed", "wrong_deliveries",
             "rejected_interactions", "mean_order_steps", "seed")
@@ -772,6 +859,11 @@ def _metrics(summary: Dict[str, Any]) -> Dict[str, Any]:
     if usage:
         out["llm_calls"] = usage.get("calls")
         out["invalid_actions"] = usage.get("invalid_actions")
+    sat = summary.get("satisfaction")
+    if sat:                      # plan v5: score is the team score; deliveries and violations kept apart
+        out["deliveries_score"] = summary.get("deliveries_score")
+        out["violations"] = sat.get("violations")
+        out["violations_by_axis"] = sat.get("by_axis")
     return out
 
 
@@ -797,7 +889,13 @@ def write_run_meta(cfg: DaysConfig, out: Path) -> None:
     templates = {"ego_intro": LLMAgent.INTRO, "grammar": GRAMMAR, "handover_rules": HANDOVER_RULES,
                  "probe_guide": PROFILE_GUIDE, "partner_intro": PARTNER_INTRO, "partner_priority": PRIORITY,
                  "partner_neutral_priority": NEUTRAL_PRIORITY, "partner_reply": INTENTION_REPLY}
-    if cfg.partner_type() != "scripted":
+    if cfg.partner_type() == "preference":
+        from .preferences import FEEDBACK, NOTE, ORACLE, PROBE
+        templates["preference_note"] = NOTE
+        templates["preference_feedback"] = json.dumps(FEEDBACK, indent=1)
+        templates["preference_oracle"] = json.dumps(ORACLE, indent=1)
+        templates["preference_probe"] = json.dumps(PROBE, indent=1)
+    elif cfg.partner_type() != "scripted":
         templates["rule_library"] = (REPO / "configs/coop/rules/library.yaml").read_text()
         cards = Path(cfg.partner["cards"])
         templates["persona_cards"] = (cards if cards.is_absolute() else REPO / cards).read_text()

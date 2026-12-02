@@ -129,5 +129,37 @@ class V0Tests(unittest.TestCase):
         self.assertIn("V0 at lam 10", pref_v0.fmt(rep))
 
 
+class RunnerTests(unittest.TestCase):
+    def test_days_pref_mock_run(self):
+        import json
+        import tempfile
+        from coop.days import load_config, run_all
+        text = (ROOT / "configs/coop/days_pref.yaml").read_text().replace("type: openai_compat", "type: mock")
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "c.yaml").write_text(text)
+        p = "you_newest_home_left_plate_mine"
+        cfg = load_config(tmp / "c.yaml", run_seeds=[0], days=1, episodes_per_day=1, horizon=60, personas=[p],
+                          conditions=["tom_struct", "memory_fb", "oracle"], eval_episodes=1)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            res = run_all(cfg, tmp / "out", 1, log=lambda s: None)
+        self.assertTrue(all(r["status"] == "ok" for r in res["runs"]), res["runs"])
+        runs = tmp / "out" / "runs"
+        s = json.loads((runs / f"memory_fb/{p}/seed0/day01/ep01/summary.json").read_text())
+        self.assertEqual(s["score"], s["deliveries_score"] - 10 * s["satisfaction"]["violations"])
+        self.assertTrue((runs / f"memory_fb/{p}/seed0/day01/feedback.json").exists())
+        self.assertFalse((runs / f"tom_struct/{p}/seed0/day01/feedback.json").exists())
+        probe = json.loads((runs / f"memory_fb/{p}/seed0/day01/knowledge_probe.json").read_text())
+        self.assertEqual(len(probe["rows"]), 3)
+        sp = json.loads((runs / f"oracle/{p}/seed0/day01/ep01/agent_log.json").read_text())["system_prompt"]
+        self.assertIn("the oldest open order is mine", sp)
+        for cond in ("tom_struct", "memory_fb"):
+            log = (runs / f"{cond}/{p}/seed0/day01/ep01/agent_log.json").read_text()
+            self.assertIn("the team loses 10 points", log)
+            for word in ("you_newest", "home_left", "plate_mine", "satisfaction", "violation"):
+                self.assertNotIn(word, log)
+        truth = json.loads((runs / f"memory_fb/{p}/seed0/day01/ep01/partner_truth.json").read_text())
+        self.assertEqual(truth["poles"], poles_of(p))
+
+
 if __name__ == "__main__":
     unittest.main()

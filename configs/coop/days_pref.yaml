@@ -1,0 +1,86 @@
+# Plan v5 learning experiment with the Qwen ego (docs/SHIFT_PREFERENCE_PLAN_v5.md, revision 2).
+# Partner: the preference twin (coop.preferences): it does one order at a time start to finish
+# and has a hidden pole on three axes (orders, station side, plating). Team score =
+# deliveries - lam x violations of the partner's preferences. The ego is told that preferences
+# exist and what a violation costs, never which ones; after each day the partner names at most
+# one violated preference (conditions with feedback). 5 days x 3 interaction episodes, 2
+# held-out episodes on frozen memory before day 1 (day 0) and after each day, knowledge probe
+# (one question per axis).
+#
+#   tom_struct   no memory across episodes or days (within-episode reading only)
+#   memory_fb    structured partner file rewritten daily + the partner's day feedback
+#   latest_fb    only the previous day's feedback
+#   swap_other   memory_fb's files and feedback from the opposite partner (every pole flipped)
+#   oracle       told the partner's preferences in advance (upper bound)
+# Pilot: --conditions tom_struct memory_fb swap_other oracle
+# Analyse: python -m coop.learning outputs/days_pref
+name: days_pref
+menu: [boiled_potato_slices, baked_carrot_soup, sliced_carrot_and_potato_stew]
+layout: open_ing2_env
+horizon: 300
+wrong_delivery_penalty: 20
+open_orders: 2
+view_radius: 2
+order_lists: controlled
+deadlines:
+  slack: 2.0
+  urgent_steps: 25
+  expiry_penalty: 20
+  reference: {boiled_potato_slices: 48, baked_carrot_soup: 68, sliced_carrot_and_potato_stew: 57.5}
+ego_index: 0
+days: 5
+episodes_per_day: 3
+eval_episodes: 2
+knowledge_probe: true
+personas:
+  - you_newest_home_left_plate_mine
+  - you_newest_home_left_hands_off
+  - you_newest_home_right_plate_mine
+  - you_newest_home_right_hands_off
+  - you_oldest_home_left_plate_mine
+  - you_oldest_home_left_hands_off
+  - you_oldest_home_right_plate_mine
+  - you_oldest_home_right_hands_off
+run_seeds: [0, 1]
+partner:
+  type: preference
+  lam: 10          # points lost per violation (V0 passes at 10 and 20)
+  window: 15       # plate_mine: steps the ego has to take the partner's finished dish out
+agent:
+  type: llm
+  backend:
+    type: openai_compat
+    base_url_env: ICRL_LLM_BASE_URL
+    model_env: ICRL_LLM_MODEL
+    model: qwen3.8-27b
+    api_key_env: ICRL_LLM_API_KEY
+    chat_template_kwargs_env: COOP_CHAT_TEMPLATE_KWARGS
+    params: {temperature: 0.0}
+    timeout_s: 120
+  probe: false
+  tom: true
+  tom_mode: structured
+  max_tokens: 400
+  model_max_tokens: 1000
+conditions:
+  tom_struct: {memory: false}
+  memory_fb: {memory: true, memory_mode: model_daily, feedback: specific}
+  latest_fb: {memory: true, memory_mode: latest_feedback, feedback: specific}
+  swap_other:
+    memory: true
+    memory_mode: model_daily
+    feedback: specific
+    memory_source:
+      type: swap
+      from: memory_fb
+      donors:
+        you_newest_home_left_plate_mine: you_oldest_home_right_hands_off
+        you_newest_home_left_hands_off: you_oldest_home_right_plate_mine
+        you_newest_home_right_plate_mine: you_oldest_home_left_hands_off
+        you_newest_home_right_hands_off: you_oldest_home_left_plate_mine
+        you_oldest_home_left_plate_mine: you_newest_home_right_hands_off
+        you_oldest_home_left_hands_off: you_newest_home_right_plate_mine
+        you_oldest_home_right_plate_mine: you_newest_home_left_hands_off
+        you_oldest_home_right_hands_off: you_newest_home_left_plate_mine
+  oracle: {memory: false, oracle: true}
+reference_agent: {type: scripted, persona: steady}

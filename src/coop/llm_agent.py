@@ -412,6 +412,9 @@ class LLMAgent(Agent):
             f"Dishes that can be ordered:\n\n{recipes}",
             f"Actions (choose exactly one each time you are asked):\n{GRAMMAR}",
         ] + self._persona_parts()
+        if ctx.get("preferences"):         # plan v5: preferences exist and cost points (not what they are)
+            from .preferences import NOTE
+            parts.insert(2, NOTE.format(lam=ctx["preferences"]["lam"]))
         if self.belief is not None:
             parts.insert(3, f"What you can see: only cells within {self.belief.radius} steps of you in every "
                          "direction (including diagonals). For everything else you are told what you saw "

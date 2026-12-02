@@ -220,6 +220,26 @@ def infra(data) -> Dict[str, Dict[str, Optional[float]]]:
     return {c: {k: statistics.fmean(v) for k, v in ks.items()} for c, ks in acc.items()}
 
 
+def satisfaction_table(data) -> Dict[str, Any]:
+    """Plan v5 (preference partner): violations per episode by axis, per condition and day,
+    on held-out and interaction episodes, and the deliveries score (before the penalty)."""
+    out: Dict[str, Any] = {}
+    for kind, store in (("held_out", data["evals"]), ("interaction", data["inter"])):
+        acc: Dict[str, Dict[int, Dict[str, List[float]]]] = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
+        for (c, p, s, d, e), v in store.items():
+            sat = v.get("satisfaction")
+            if not sat:
+                continue
+            for a, n in sat.get("by_axis", {}).items():
+                acc[c][d][a].append(n)
+            acc[c][d]["all"].append(sat.get("violations", 0))
+            acc[c][d]["deliveries"].append(v.get("deliveries_score", v.get("score", 0)))
+        if acc:
+            out[kind] = {c: {d: {k: statistics.fmean(x) for k, x in ks.items()} for d, ks in sorted(by.items())}
+                         for c, by in sorted(acc.items())}
+    return out
+
+
 def report(out: Path) -> Dict[str, Any]:
     data = collect(out)
     runs = held_out(data)
@@ -251,6 +271,7 @@ def report(out: Path) -> Dict[str, Any]:
         "trimmed_lines_per_day": {c: statistics.fmean(v) for c, v in trims.items() if v},
         "infra": infra(data),
         "transfer": transfer_table(data),
+        "satisfaction": satisfaction_table(data),
     }
 
 
@@ -323,6 +344,13 @@ def format_report(rep: Dict[str, Any]) -> str:
         pct = lambda x: "-" if x[0] is None else f"{x[0]:.0f}({x[1]})"
         for c, by_day in sorted(rep["transfer"].items()):
             lines.append(f"{c:<14}" + "  ".join(f"d{d} {pct(g['seen'])}/{pct(g['unseen'])}" for d, g in by_day.items()))
+    for kind, rows in (rep.get("satisfaction") or {}).items():
+        lines.append(f"\n== partner preferences, {kind.replace('_', '-')} episodes: violations per episode "
+                     "(all / orders / station / plating) and deliveries score before the penalty ==")
+        for c, by_day in rows.items():
+            lines.append(f"  {c:<14}" + "  ".join(
+                f"d{d} {r['all']:.1f} ({r.get('orders', 0):.1f}/{r.get('station', 0):.1f}/{r.get('plating', 0):.1f}) "
+                f"{r['deliveries']:.0f}" for d, r in by_day.items()))
     if rep["infra"]:
         lines.append("\n== infrastructure and failures (per episode; orders_expired with timers, guards = deadlock-guard firings) ==")
         for c, r in sorted(rep["infra"].items()):

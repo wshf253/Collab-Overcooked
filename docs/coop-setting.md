@@ -1114,6 +1114,31 @@ python -m coop.learning outputs/persona_pilot --out outputs/persona_pilot/learni
 - **Reports, per λ:** Δ_fixed, Δ_reactive and Δ per axis with 95% t intervals over the judge
   seeds; the learning curve over 5 days; the pass checks of plan §5.
 
+### Learning experiment with the LLM ego (`configs/coop/days_pref.yaml`)
+
+`partner: {type: preference, lam: 10, window: 15}`. The personas are the 8 pole combinations
+(`you_newest_home_left_plate_mine`, ...), played by the preference twin; no LLM partner.
+- **Score:** `score` in every summary is the team score, deliveries − λ × violations.
+  `deliveries_score` and `satisfaction` (violations by axis, the list, the situations) are kept
+  apart. So `coop.learning` and `coop.analyze` report the team score with no changes; the
+  reference steady ego is judged the same way.
+- **What the ego is told:** in every condition, that the partner has preferences and what a
+  violation costs (`preferences.NOTE`, in the system prompt), never which ones. It never sees
+  violations or the penalised score: the episode summary and the day results it reflects on
+  carry the deliveries score (`days.public_summary`).
+- **Day feedback** (conditions with `feedback: specific`): the template of
+  `preferences.day_feedback` names the most frequent violation of the day, with utensil names
+  for the station axis. Written to `dayNN/feedback.json` and given to `end_day`, like the LLM
+  partner's feedback.
+- **Oracle:** the partner's three preferences stated plainly (`preferences.oracle_lines`).
+  `oracle: other` gives the opposite partner's.
+- **Knowledge probe:** one question per axis (`preferences.PROBE`), with "I don't know yet" as
+  an option. Exposure is the number of situations of each axis so far.
+- **Swap control:** `swap_other` gets the files and feedback of the opposite partner (every
+  pole flipped; the donors are listed in the config).
+- **Report:** `coop.learning` adds the violations per episode by axis and the deliveries
+  score, per condition and day, for held-out and interaction episodes.
+
 ## Plan v4: two-axis partners (`docs/STYLE_PARTNER_PLAN_v4.md`)
 
 **Cards** (`configs/coop/personas/batch_style.yaml`): each card is a workflow and a plan

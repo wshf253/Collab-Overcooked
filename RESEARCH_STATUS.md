@@ -241,6 +241,20 @@ The code differs: the new probe has a pace line and new options, which also chan
     an absent partner on this map. `tom_memory` gains +15 with it and swap loses that (−14.5). The
     likely lesson in the notes is "do everything yourself".
 
+### 3.34 Qwen learning experiment on preference partners: built, not yet run (2026-12-02)
+`configs/coop/days_pref.yaml`:
+- **Partner and score:** the preference twin as partner (8 personas × 2 seeds); team score =
+  deliveries − 10 × violations.
+- **Feedback and probe:** template day feedback naming one violated preference; knowledge
+  probe with one question per axis.
+- **Conditions:** `tom_struct`, `memory_fb`, `latest_fb`, `swap_other` (opposite partner's
+  memory) and `oracle`.
+- **What the ego knows:** that preferences exist and cost points, but not which. It never sees
+  violations during a day.
+- **Checks:** mock-backend test of the whole pipeline (scores, feedback into the day-end
+  consolidation, probe, oracle prompt, no leakage into ego logs); old configs unchanged
+  (mock equality check).
+
 ### 3.33 Plan v5 revision 2 (frequent preference axes): V0 passes at λ 10 and 20 (2026-12-02)
 New axes, each recurring many times per shift, with opposite poles:
 - `orders` (`you_newest` | `you_oldest`): which open order is the partner's;
