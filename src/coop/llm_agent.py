@@ -412,6 +412,9 @@ class LLMAgent(Agent):
             f"Dishes that can be ordered:\n\n{recipes}",
             f"Actions (choose exactly one each time you are asked):\n{GRAMMAR}",
         ] + self._persona_parts()
+        if ctx.get("solo"):                # coop.solo: the single-agent baseline
+            parts.insert(2, "In this shift you work alone: the other cook in the kitchen is absent and stands "
+                            "still the whole time. Do every step yourself; do not wait for them.")
         if ctx.get("preferences"):         # plan v5: preferences exist and cost points (not what they are)
             from .preferences import NOTE
             parts.insert(2, NOTE.format(lam=ctx["preferences"]["lam"]))

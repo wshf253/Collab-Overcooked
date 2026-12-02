@@ -1076,6 +1076,25 @@ bash scripts/run_qwen38_days.sh configs/coop/days_persona.yaml --conditions tom_
 python -m coop.learning outputs/persona_pilot --out outputs/persona_pilot/learning.json
 ```
 
+## Single agent vs collaborative agent (`coop.solo`)
+
+Does the partner add anything, without any partner learning? Config
+`configs/coop/solo/solo_vs_collab.yaml` (the kitchen, menu and timers of `days_pref`).
+- **Settings, on the same episode seeds:**
+  - `solo`: the partner slot holds an idle cook that never moves (the game always has two
+    players; the report shows the cell it occupies). The LLM ego is told it works alone and
+    plays without ToM (`solo_agent_overrides`).
+  - `collab:steady`: the scripted generic cook as partner.
+  - `collab:pref:<poles>`: a plan-v5 preference twin; its preferences are not scored here.
+- **Egos:** `scripted` (the steady ego; CPU) and `llm` (the config's agent, no memory; GPU or API).
+- **Per episode:** return (the episode score), success rate (orders delivered / orders
+  issued, so the orders still open at the end count as not delivered), deliveries, deliveries
+  by the ego, expired and wrong deliveries.
+- **Report:** each setting's mean ± SE, and collab − solo paired over episodes.
+
+    PYTHONPATH=src:lib/overcooked_ai python -m coop.solo configs/coop/solo/solo_vs_collab.yaml \
+      --egos scripted --out outputs/solo --workers 4
+
 ## Plan v5: partner preferences (`docs/SHIFT_PREFERENCE_PLAN_v5.md`, revised)
 
 `coop.preferences` (revision 2; revision 1's context-event axes are in git history and

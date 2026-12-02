@@ -241,6 +241,23 @@ The code differs: the new probe has a pace line and new options, which also chan
     an absent partner on this map. `tom_memory` gains +15 with it and swap loses that (−14.5). The
     likely lesson in the notes is "do everything yourself".
 
+### 3.35 Single agent vs collaborative agent (`coop.solo`, 2026-12-02)
+The same episodes are played solo (an idle cook in the partner slot) and with a working
+partner, without partner learning. Scripted steady ego, 16 seeds, `days_pref` kitchen and
+timers:
+
+| setting | return | success rate | delivered |
+|---|---|---|---|
+| solo | 78.8 ± 3.9 | 62.0% | 5.0 |
+| with the steady partner | 168.8 ± 3.6 | 80.8% | 8.4 |
+| with pref `you_oldest_home_right_hands_off` | 158.8 ± 8.7 | 78.4% | 8.1 |
+| with pref `you_newest_home_left_plate_mine` | 111.2 ± 6.0 | 70.9% | 6.0 |
+
+Collab − solo with the steady partner: +90 [+82, +98] return, +18.7 [+16.4, +21.0] points of
+success. A partner roughly doubles the return. With the `plate_mine` twin the gain is smaller
+(+32): it leaves its dishes to an ego that does not know it should plate them. The LLM ego
+run is next (GPU).
+
 ### 3.34 Qwen learning experiment on preference partners: built, not yet run (2026-12-02)
 `configs/coop/days_pref.yaml`:
 - **Partner and score:** the preference twin as partner (8 personas × 2 seeds); team score =
