@@ -267,11 +267,23 @@ deliveries − 10 × violations.
   - So Qwen acts on "don't use pot0 …" (a named utensil), not on "take the newest order" or
     "plate my dishes", even when told up front. That is a knowing–doing gap, and why the
     curve is one step rather than a staircase.
-- **Probe:** `memory_fb` 42% → 73–77% from day 2; `swap_other` 35–50%.
-- **Held-out episodes:** `memory_fb` − `tom_struct` days 1–5 +49.5 ± 10.7; oracle +65 ± 17.
-  `swap_other` looked as good as `memory_fb` (+60). That was an artefact: its held-out
-  episodes ran on its day-end file, which its own partner's feedback had already corrected.
-  Fixed for new runs (`memory_source.eval: donor`: held-out and probe on the donor's file).
+- **Probe:** `memory_fb` 42% → 73–77% from day 2.
+- **Held-out episodes** (frozen memory, the same episodes every day), condition minus
+  `tom_struct`, days 1–5:
+  - `memory_fb` +49.5 ± 10.7 (day 0 −23, day 1 +35, day 2 +58, day 3 +60, day 4 +53,
+    day 5 +42);
+  - `oracle` +65 ± 17;
+  - `swap_other` −61.4 ± 12.0, and `swap_other` − `memory_fb` −110.9 ± 9.0, negative for all
+    8 partners.
+  - In the first run `swap_other` looked as good as `memory_fb` (+60). That was an artefact:
+    its held-out episodes ran on its day-end file, which its own partner's feedback had
+    already corrected. Rerun with `memory_source.eval: donor` (held-out and probe on the
+    donor's file; `outputs/days_pref_swapeval`, interaction episodes copied unchanged).
+  - With the donor's file, station violations are 10–12 per episode (`tom_struct` 6.4,
+    `memory_fb` about 2).
+- **Probe with the donor's file:** `swap_other` 2–8% correct, far below chance (33%). It
+  confidently answers for the opposite partner: the files carry partner-specific knowledge,
+  and the ego acts on it.
 - **Day 0:** the memory conditions start 14–23 below `tom_struct` before any memory exists
   (the daily-memory prompt costs something), as in the earlier pilots.
 
