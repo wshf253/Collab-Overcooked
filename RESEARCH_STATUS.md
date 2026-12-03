@@ -241,6 +241,33 @@ The code differs: the new probe has a pace line and new options, which also chan
     an absent partner on this map. `tom_memory` gains +15 with it and swap loses that (−14.5). The
     likely lesson in the notes is "do everything yourself".
 
+### 3.37 Plan v5 comm (Overcooked track), O1–O2: message channel built, M0 at 2 of 3 checks (2026-12-03)
+Plan: `docs/COMM_PARTNER_PLAN_v5.md` (only its Overcooked steps here).
+- **O1:** the channel, comm cards (style × adherence × communication, `on_request`), the twin's
+  message policy and the scripted communication egos. Old configs are unchanged (mock
+  equality check).
+- **O2, M0:** 2 pilot cards, twin partner, 4 calibration + 8 judge seeds × 3 episodes.
+
+Sweep of message cost 2 / 5 × view radius 1 / 2 (each run in `outputs/m0/`):
+- **Best setting, cost 5 and radius 2: 2 of 3 checks.**
+  - The best fixed policy differs between the cards: always query for
+    `independent_rigid_responder`, always request for `collaborative_flexible_reporter`.
+  - `best_response_comm` beats messages without knowledge (`steady+always_query`) on both
+    cards (+38 [+24, +53], +43 [+34, +51]).
+  - Δ_comm > 0 on the responder card (+46 [+28, +64]); on the reporter card it is only
+    +9 [−5, +23].
+- **Why the reporter card fails Δ_comm:** the policy that suits it (request) is itself one of
+  the fixed policies. Δ_comm against the best fixed policy for that card is then about 0 by
+  construction.
+  - Against the best partner-blind policy (one fixed policy for both cards), the suited policy
+    gains +17.5 and +8.3.
+  - Requests to the flexible collaborative partner are worth little: a partner that joins the
+    ego's order wastes little.
+- **Radius 1:** lower scores, wider intervals; the best fixed policy differs between cards, but
+  neither Δ_comm passes.
+- **Queries pay with a silent partner when they are timely.** Always querying costs 20–40
+  points; `best_response_comm` sends about 3 queries per episode, none redundant.
+
 ### 3.36 First Qwen learning result on preference partners (`days_pref`, 2026-12-03)
 Qwen ego, the preference twin, 8 partners × 2 seeds, 5 days × 3 episodes, team score =
 deliveries − 10 × violations.

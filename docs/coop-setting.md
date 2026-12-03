@@ -1095,6 +1095,52 @@ Does the partner add anything, without any partner learning? Config
     PYTHONPATH=src:lib/overcooked_ai python -m coop.solo configs/coop/solo/solo_vs_collab.yaml \
       --egos scripted --out outputs/solo --workers 4
 
+## Plan v5 comm: messages during an episode (`docs/COMM_PARTNER_PLAN_v5.md`, Overcooked track)
+
+The original benchmark's chef–assistant dialogue (`src/collab`) is untouched. `src/coop` had no
+messages; the channel below is new.
+
+**Channel** (`coop.messages.Channel`):
+- **Types:** ego `query_intent`, `request` (slot `{order}`), `declare`, `query_habit` (off unless
+  `habit_questions`); partner `answer`, `report`, `ack`.
+- **Cost:** a sent message keeps its sender standing still for `msg_cost` steps.
+- **Delivery:** at the recipient's next decision.
+- **Budget:** at most `budget` ego messages per episode (`None` = unlimited); messages over it
+  are rejected and logged.
+- **Log:** every message, with `exposed` for queries (the partner was in view, or a report or
+  answer was fresh); `summary()` gives counts by type and the redundant queries.
+
+**Cards** (`configs/coop/personas/batch_comm.yaml`):
+- **Style:** `independent` (= v4 whole), `collaborative` (new: joins the order the ego is on
+  and does steps of it) or `pipeline` (= v4 prep).
+- **Adherence:** as v4. A card with a `communication` key also gets `on_request`: `complies`
+  if flexible, `keeps` if rigid.
+- **Communication:** `reporter` (announces each new order it commits to) or `responder` (only
+  answers).
+- The two pilot cards differ on every axis.
+
+**Twin and scripted egos** (`ContextPlayer`, with `attach_channel`):
+- **Twin:** answers queries with its current order and job; acks requests and, if it
+  complies, works on the requested order for up to 60 steps (`whole` also re-commits to it).
+- **Ego policy (`comm`):** `{"query": "always" | "when_unknown", "request": bool,
+  "assume_complies": bool}`. Answers and reports tell the ego the partner's order for 20
+  steps; with `assume_complies`, so does its own request.
+- `play_rule_episode(..., channel=...)` returns the message summary, the log and the
+  partner's request log.
+
+**M0** (`coop.m0`):
+
+    PYTHONPATH=src:lib/overcooked_ai python -m coop.m0 --out outputs/m0 --msg-cost 5 --view-radius 2 \
+      --eval-seeds 4 5 6 7 8 9 10 11 --workers 4
+
+- **Egos:** `best_response` (silent); `br+always_query` and `br+always_request`;
+  `best_response_comm` (it takes the order the partner is not on, queries a responder when
+  its order is unknown, requests a flexible partner to take the other order), also at
+  B = 0, 1, 3; `steady` with each fixed policy; the v4 reactive set.
+- **Reports:** Δ_comm, knowledge without messages vs messages without knowledge, the budget
+  curve, redundant queries, request efficacy and the plan's three checks.
+- **Tuning log:** `outputs/m0/tuning_log.jsonl`.
+
 ## Plan v5: partner preferences (`docs/SHIFT_PREFERENCE_PLAN_v5.md`, revised)
 
 `coop.preferences` (revision 2; revision 1's context-event axes are in git history and
