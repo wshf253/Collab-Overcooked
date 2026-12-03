@@ -364,10 +364,10 @@ def gate0(cards_path: Path, layout: str, menu: List[str], deadlines: Dict, calib
 def style_egos(card) -> List[str]:
     """The egos played against one two-axis card (plan v4, 4): informed, partly informed
     (wrong adherence, wrong workflow, one context flipped) and reactive."""
-    from .rules import WORKFLOWS
-    ident = [c for c, v in card.contexts.items() if v["identifiable"]]
+    ident = [c for c, v in card.contexts.items() if v["identifiable"] and c != "on_request"]
     out = ["best_response", "wrong_adherence"]
-    out += [f"wrong_workflow:{wf}" for wf in WORKFLOWS if wf != card.latent["workflow"]]
+    # v4's three workflows (plan v5 comm's ``collaborative`` style is not part of V0)
+    out += [f"wrong_workflow:{wf}" for wf in ("prep", "whole", "station") if wf != card.latent["workflow"]]
     if len(ident) > 1:
         out += [f"flip:{c}" for c in ident]
     return out + list(REACTIVE)

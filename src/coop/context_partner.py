@@ -68,8 +68,15 @@ def cooking_area(floor, kind_at, cells, plates: bool = STATION_PLATES) -> set:
 class ContextPlayer(RulePlayer):
     def __init__(self, rules: List[Rule], menu: List[str], mode: str = "partner", policy: str = "card",
                  k: int = 0, guard_steps: int = GUARD_STEPS, name: str = "context",
-                 near_cooking: bool = False, latent: Optional[Dict[str, Any]] = None):
+                 near_cooking: bool = False, latent: Optional[Dict[str, Any]] = None,
+                 comm: Optional[Dict[str, Any]] = None):
         super().__init__(rules, menu, mode, name)
+        # plan v5 comm (docs/COMM_PARTNER_PLAN_v5.md): the message channel (``attach_channel``);
+        # the partner's communication style comes from its card, the ego's policy from ``comm``:
+        # {"query": "always" | "when_unknown" | None, "request": True | False, "assume_complies": bool}
+        self.channel = None
+        self.comm = dict(comm or {})
+        self.comm_style = (latent or {}).get("communication")
         # plan v4: hand cooking items over on counters by the cooking area (v3 cards: nearest
         # counter, unchanged); latent labels of the card, logged with every decision
         self.near_cooking, self.latent = bool(near_cooking), latent
@@ -95,9 +102,28 @@ class ContextPlayer(RulePlayer):
         self.decision_log: List[Dict[str, Any]] = []
         self._true_pos: Optional[Tuple] = None
         self._area: Optional[set] = None
+        self.msg_busy = -1                       # sending occupies the sender until this step
+        self._sent_now = False
+        self.msg_other: Optional[Tuple[str, int]] = None   # (order, step) the other said it is on
+        self.requested: Optional[Dict[str, Any]] = None    # partner: a complied request in force
+        self.request_log: List[Dict[str, Any]] = []
+        self.requests_sent: Dict[str, int] = {}
+        self.last_reported: Optional[str] = None
+
+    def attach_channel(self, channel) -> None:
+        self.channel = channel
 
     def act(self, state, t: int):
         self._true_pos = (tuple(state.players[0].position), tuple(state.players[1].position))
+        if self.channel is not None and t < self.msg_busy:
+            return Action.STAY, None                 # still sending a message
+        self._sent_now = False
+        a = self._act(state, t)
+        if self._sent_now:
+            return Action.STAY, None                 # sending takes this step (and msg_cost - 1 more)
+        return a
+
+    def _act(self, state, t: int):
         # The guard is a runner mechanism: it looks at the true state, not the player's view.
         if any(state.ml_actions or []):
             self.last_progress = t
@@ -124,6 +150,11 @@ class ContextPlayer(RulePlayer):
         return "ego" if self.mode == "partner" else "partner"
 
     def _other_on(self) -> Optional[str]:
+        if self.msg_other is not None:              # what the other said (a report, answer or declaration)
+            from .messages import FRESH
+            d, mt = self.msg_other
+            if d in open_dishes(self.state, self.n_open) and self._now() - mt <= FRESH:
+                return d
         return on_order(self.state, self.kitchen, self.n_open, 1 - self.index, self.rt.order_of.get(self._other()))
 
     def _self_on(self) -> Optional[str]:
@@ -278,6 +309,13 @@ class ContextPlayer(RulePlayer):
             return [j for j in jobs if self._is_prep(j) != ego]
         if rule.p["mode"] == "station":
             return [j for j in jobs if self._is_station(j) != ego]
+        if rule.p["mode"] == "collaborative":
+            if ego:
+                return jobs                          # the partner follows: the ego leads
+            target = self._other_on()
+            if target not in ctx["open"]:
+                target = ctx["open"][0] if ctx["open"] else None
+            return [j for j in jobs if target is not None and self._serves(j, target)]
         own = self._pick_commit(ctx, newest=ego)
         return [j for j in jobs if own is not None and self._serves(j, own) and not self._theirs_item(j)]
 
@@ -288,6 +326,12 @@ class ContextPlayer(RulePlayer):
         for r in rules:
             m = r.p.get("mode")
             only, drop = None, None
+            if r.id == "on_request" and not ego and self.requested is not None:
+                d = self.requested["order"]
+                if m == "complies" and d in ctx["open"] and self._now() <= self.requested["until"]:
+                    only = [j for j in jobs if self._serves(j, d)]
+                elif d not in ctx["open"] or self._now() > self.requested["until"]:
+                    self.requested = None
             if r.id == "on_urgent" and ctx["urgent"]:
                 u = ctx["urgent"][0]
                 exempt = r.opt("unless_ego_on_it") == "yes" and (
@@ -365,6 +409,8 @@ class ContextPlayer(RulePlayer):
         if self.rt is None or not self.state.order_list:
             return jobs
         ctx = self._context()
+        if self.channel is not None and self.job is None:
+            self._communicate(ctx)                   # messages are read and sent at a decision
         if self.mode == "partner":
             if self.guard_active:
                 self._regime = "guard"
@@ -381,6 +427,68 @@ class ContextPlayer(RulePlayer):
         self._regime = "default" if why in ("default_work", "none") else why
         self._last_ctx = (why, ctx)
         return sel
+
+    # -- messages (plan v5 comm) ------------------------------------------------
+    def _send(self, mtype: str, slot: Dict[str, Any], exposed: Optional[bool] = None) -> bool:
+        ok = self.channel.send(self._now(), self.index, mtype, slot, exposed=exposed)
+        if ok:
+            self.msg_busy = self._now() + self.channel.msg_cost
+            self._sent_now = True
+        return ok
+
+    def _my_order(self) -> Optional[str]:
+        return self._self_on() or self.commit
+
+    def _communicate(self, ctx) -> None:
+        from .messages import FRESH, REQUEST_STEPS
+        t = self._now()
+        msgs = self.channel.receive(self.index, t)
+        if self.mode == "partner":
+            for m in msgs:
+                if m.type == "query_intent":
+                    self._send("answer", {"order": self._my_order(),
+                                          "job": self.job.describe() if self.job is not None else None})
+                elif m.type == "request":
+                    rule = next((r for r in self.ctx_rules if r.id == "on_request"), None)
+                    complies = rule is not None and rule.p["mode"] == "complies" and bool(m.slot.get("order"))
+                    self.request_log.append({"t": t, "sent_t": m.t, "slot": dict(m.slot), "complied": complies})
+                    if complies:
+                        self.requested = {"order": m.slot["order"], "until": t + REQUEST_STEPS}
+                        if self._workflow() == "whole":
+                            self.commit = m.slot["order"]
+                    self._send("ack", {"request": dict(m.slot)})
+                elif m.type == "declare" and m.slot.get("order"):
+                    self.msg_other = (m.slot["order"], t)
+            if self.comm_style == "reporter":
+                mine = self._my_order()
+                if mine is not None and mine != self.last_reported:
+                    self.last_reported = mine
+                    self._send("report", {"order": mine})
+            return
+        for m in msgs:                               # ego: what the partner said
+            if m.type in ("answer", "report") and m.slot.get("order"):
+                self.msg_other = (m.slot["order"], t)
+        if not self.comm:
+            return
+        if self.comm.get("request"):
+            mine = self._my_order()
+            others = [d for d in ctx["open"] if d != mine]
+            if others:
+                d = others[0]
+                last = self.requests_sent.get(d)
+                if self._other_on() != d and (last is None or t - last > REQUEST_STEPS):
+                    if self._send("request", {"order": d}):
+                        self.requests_sent[d] = t
+                        if self.comm.get("assume_complies"):     # it knows this partner follows requests
+                            self.msg_other = (d, t)
+                        return
+        q = self.comm.get("query")
+        if q:
+            other = self.state.players[1 - self.index]
+            visible = bool(getattr(other, "visible", True))
+            fresh = self.msg_other is not None and self.msg_other[0] in ctx["open"] and t - self.msg_other[1] <= FRESH
+            if q == "always" or not (visible or fresh):
+                self._send("query_intent", {}, exposed=visible or fresh)
 
     def _choose(self, jobs, t):
         if self.policy == "wait_and_see" and self.waiting and t < self.waiting["until"] and self.me.held_object is None:

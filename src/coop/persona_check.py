@@ -647,7 +647,8 @@ if __name__ == "__main__":
 # ---------------------------------------------------------------------- #
 def play_rule_episode(menu, layout: str, horizon: int, seed: int, partner_rules, ego_player,
                       view_radius=None, open_orders: int = 1, ego_index: int = 0,
-                      deadlines=None, order_mode: str = "random", partner_player=None) -> Dict[str, Any]:
+                      deadlines=None, order_mode: str = "random", partner_player=None,
+                      channel=None) -> Dict[str, Any]:
     """One episode: ``ego_player`` (a SimulatedHuman or RulePlayer in ego mode) with the
     rule-based twin of ``partner_rules``; returns the score and the rule summary.
     ``partner_player``: a ready twin to use instead (plan v4 cards: ContextPlayer with
@@ -674,6 +675,10 @@ def play_rule_episode(menu, layout: str, horizon: int, seed: int, partner_rules,
         partner = RulePlayer(partner_rules, list(menu), "partner", "twin")
     ego_player.reset(env.mdp, ego_index, seed, view_radius=view_radius)
     partner.reset(env.mdp, other, seed, view_radius=view_radius)
+    if channel is not None:                   # plan v5 comm: the in-episode message channel
+        for p in (ego_player, partner):
+            if hasattr(p, "attach_channel"):
+                p.attach_channel(channel)
     k = Kitchen(env.mdp, ego_index, start)
     ev = RuleEvaluator(partner_rules, load_library(), k, list(menu), ego_index, other, open_orders, env.mdp,
                        view_radius=view_radius, style=getattr(partner, "latent", None) is not None)
@@ -691,4 +696,6 @@ def play_rule_episode(menu, layout: str, horizon: int, seed: int, partner_rules,
     s = env.summary()
     return {"score": s["score"], "rules": ev.summary(), "steps": env.t, "orders_completed": s["orders_completed"],
             "orders_expired": s.get("orders_expired", 0), "guards": len(getattr(partner, "guards", [])),
-            "judgments": ev.judgments, "partner_decisions": list(getattr(partner, "decision_log", []))}
+            "judgments": ev.judgments, "partner_decisions": list(getattr(partner, "decision_log", [])),
+            **({"messages": channel.summary(), "message_log": channel.records(),
+                "requests": list(getattr(partner, "request_log", []))} if channel is not None else {})}

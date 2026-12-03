@@ -17,9 +17,9 @@ LIBRARY_PATH = REPO / "configs" / "coop" / "rules" / "library.yaml"
 CATEGORIES = ("station", "dish", "order", "stage", "hand-over", "reaction", "initiative", "context")
 # Rules that may appear at most once per card (own_station: once per station kind).
 SINGLE = {"order_priority", "serves", "wants_supplies", "handover_spot", "on_takeover", "on_contention",
-          "waits_for_commit", "default_work", "on_urgent", "on_blocked", "on_prep_ready"}
+          "waits_for_commit", "default_work", "on_urgent", "on_blocked", "on_prep_ready", "on_request"}
 # Context rules (docs/CONTEXT_PARTNER_PLAN_v3.md, 4): what the partner does in a context, no fallback.
-CONTEXT_RULE_IDS = ("default_work", "on_urgent", "on_blocked", "on_prep_ready")
+CONTEXT_RULE_IDS = ("default_work", "on_urgent", "on_blocked", "on_prep_ready", "on_request")
 # Keys of a library entry that may carry a per-parameter variant suffix (text_self, ...).
 TEXT_FIELDS = ("text", "fallback", "wants", "reminder")
 # Optional parameters (the library lists them under ``options``); the first value is the
@@ -155,7 +155,11 @@ def check_rules(rules: List[Rule]) -> List[str]:
 # ---------------------------------------------------------------------- #
 # Two-axis cards (docs/STYLE_PARTNER_PLAN_v4.md, 2): workflow x plan adherence
 # ---------------------------------------------------------------------- #
-WORKFLOWS = ("prep", "whole", "station")
+WORKFLOWS = ("prep", "whole", "station", "collaborative")
+# plan v5 comm names for the collaboration style (docs/COMM_PARTNER_PLAN_v5.md, 3)
+WORKFLOW_ALIASES = {"independent": "whole", "pipeline": "prep"}
+COMM_STYLES = ("reporter", "responder")
+REQUEST_MODE = {"rigid": "keeps", "flexible": "complies"}
 ADHERENCE = ("rigid", "flexible")
 STYLE_CONTEXTS = ("on_urgent", "on_blocked", "on_prep_ready")
 ADHERENCE_MODES = {
@@ -178,6 +182,11 @@ def expand_style(name: str, spec: Dict[str, Any], library: Dict[str, Dict[str, A
     if "rules" in spec:
         raise ValueError(f"card {name}: give either rules or workflow/adherence, not both")
     wf, adh = spec.get("workflow"), spec.get("adherence")
+    named_wf = wf
+    wf = WORKFLOW_ALIASES.get(wf, wf)
+    comm = spec.get("communication")
+    if comm is not None and comm not in COMM_STYLES:
+        raise ValueError(f"card {name}: communication must be one of {COMM_STYLES}, got {comm!r}")
     if wf not in WORKFLOWS:
         raise ValueError(f"card {name}: workflow must be one of {WORKFLOWS}, got {wf!r}")
     if isinstance(adh, str):
@@ -206,6 +215,12 @@ def expand_style(name: str, spec: Dict[str, Any], library: Dict[str, Dict[str, A
         mode = ADHERENCE_MODES[per[c]][c]
         rules.append(parse_rule({c: dict(mode)}, library))
         contexts[c] = {"mode": mode["mode"], "adherence": per[c], "identifiable": True}
+    if comm is not None:
+        # plan v5 comm: requests reveal the same adherence (one latent value); the on_request
+        # rule is part of the card only when the card has a communication style
+        req = per["on_urgent"]
+        rules.insert(1, parse_rule({"on_request": {"mode": REQUEST_MODE[req]}}, library))   # a request comes first
+        contexts["on_request"] = {"mode": REQUEST_MODE[req], "adherence": req, "identifiable": True}
     errors = check_rules(rules)
     if errors:
         raise ValueError(f"card {name}: " + "; ".join(errors))
@@ -217,6 +232,10 @@ def expand_style(name: str, spec: Dict[str, Any], library: Dict[str, Dict[str, A
         raise ValueError(f"card {name}: backstory variants are {BACKSTORY_VARIANTS}, got {sorted(unknown)}")
     stories = {k: str(v).strip() for k, v in stories.items()}
     latent = {"workflow": wf, "adherence": adh if isinstance(adh, str) else dict(adh)}
+    if named_wf != wf:
+        latent["style"] = named_wf
+    if comm is not None:
+        latent["communication"] = comm
     return Card(name, stories.get("style_only", ""), rules, latent=latent, contexts=contexts, backstories=stories)
 
 
@@ -236,8 +255,10 @@ def flip_adherence(card: Card, contexts: Optional[List[str]] = None, workflow: O
     keep = {c: v for c, v in per.items() if (wf, c) not in FIXED_BY_WORKFLOW}
     vals = set(keep.values())
     adh_new: Any = vals.pop() if len(vals) == 1 else {c: per[c] for c in STYLE_CONTEXTS}
-    return expand_style(f"{card.name}~{wf}/{adh_new if isinstance(adh_new, str) else 'mixed'}",
-                        {"workflow": wf, "adherence": adh_new}, library)
+    spec = {"workflow": wf, "adherence": adh_new}
+    if card.latent.get("communication"):
+        spec["communication"] = card.latent["communication"]
+    return expand_style(f"{card.name}~{wf}/{adh_new if isinstance(adh_new, str) else 'mixed'}", spec, library)
 
 
 def load_cards(path: Path, library: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Card]:

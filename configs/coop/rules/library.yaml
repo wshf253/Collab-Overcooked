@@ -119,7 +119,7 @@ waits_for_commit:
 # are filled with the current instance.
 default_work:
   category: context
-  params: {mode: [prep, whole, station]}
+  params: {mode: [prep, whole, station, collaborative]}
   text_prep: "Your job is preparation: you fetch ingredients and cut or blend them for the open orders. You do not cook (pots and ovens) and you do not plate or serve. A raw ingredient that goes straight into a pot or oven you put on a counter for your partner."
   wants_prep: "Cook and serve what I prepare: take my prepared items and the raw ingredients I put on the counters into the pots and ovens, then plate and deliver."
   reminder_prep: "You prepare; cooking, plating and serving are your partner's part."
@@ -130,6 +130,10 @@ default_work:
   text_station: "You work at the cooking stations: you load the pots and ovens, start them, take the food out and plate it. You do not fetch raw ingredients, you do not cut or blend, and you do not serve: your partner brings you what to cook and serves what you plate."
   wants_station: "Bring me the ingredients, prepared, and serve what I plate: I stay at the pots and ovens."
   reminder_station: "You stay at the pots and ovens: load, cook and plate what is brought to you; you do not fetch, prepare or serve."
+  # collaborative (plan v5 comm, 3): works on the order the other cook is on, the steps it is not doing
+  text_collaborative: "You work on the same order as your partner: you join the order they are on and do the steps of it they are not doing. When they are on no order, you start the oldest one."
+  wants_collaborative: "I join the order you are on and do the steps you are not doing; you lead."
+  reminder_collaborative: "Join your partner's order ({order}) and do a step of it they are not doing."
 
 on_urgent:
   category: context
@@ -141,6 +145,17 @@ on_urgent:
   text_keeps: "When an order is about to expire, you carry on with your own work; you never switch to the urgent order."
   wants_keeps: "When an order becomes urgent and I am on my own work, take the urgent order yourself."
   reminder_keeps: "{dish} is about to expire: carry on with your own work."
+
+on_request:
+  # plan v5 comm (3): the other cook asks, by message, for a job or a change of plan
+  category: context
+  params: {mode: [complies, keeps]}
+  text_complies: "When your partner asks you to do something (take an order, do a job), you switch to it at once."
+  wants_complies: "Ask me when you want me to take an order or a job: I switch to it at once."
+  reminder_complies: "Your partner asked you to {request}: switch to it now."
+  text_keeps: "When your partner asks you to do something, you acknowledge it and keep your own plan; you do it only when you would have done it next anyway."
+  wants_keeps: "Don't count on me to change my plan when you ask; plan around what I am doing."
+  reminder_keeps: "Your partner asked you to {request}: acknowledge it and keep your own plan."
 
 on_blocked:
   category: context
