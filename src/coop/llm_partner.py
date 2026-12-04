@@ -204,7 +204,7 @@ class LLMPartner(LLMAgent):
             record["intention"] = goal
 
     def _decide(self, state, t):
-        super()._decide(state, t)
+        kind = super()._decide(state, t)
         rec = self.decisions[-1]
         if rec.get("intention"):
             prev = self.intention
@@ -215,6 +215,7 @@ class LLMPartner(LLMAgent):
                            "order": (self.intention or {}).get("order"), "macro": rec.get("chosen"),
                            "stage": macro_stage(rec.get("chosen", "")),
                            "reminders": [r["rule"] for r in self.reminder_log if r["t"] == t]})
+        return kind
 
     def summary(self) -> Dict[str, Any]:
         stages: Dict[str, int] = {}

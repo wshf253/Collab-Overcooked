@@ -446,8 +446,7 @@ class ContextPlayer(RulePlayer):
         if self.mode == "partner":
             for m in msgs:
                 if m.type == "query_intent":
-                    self._send("answer", {"order": self._my_order(),
-                                          "job": self.job.describe() if self.job is not None else None})
+                    self._answer_due = True          # answered once this decision's job is chosen (_choose)
                 elif m.type == "request":
                     rule = next((r for r in self.ctx_rules if r.id == "on_request"), None)
                     complies = rule is not None and rule.p["mode"] == "complies" and bool(m.slot.get("order"))
@@ -456,7 +455,7 @@ class ContextPlayer(RulePlayer):
                         self.requested = {"order": m.slot["order"], "until": t + REQUEST_STEPS}
                         if self._workflow() == "whole":
                             self.commit = m.slot["order"]
-                    self._send("ack", {"request": dict(m.slot)})
+                    self._send("ack", {"request": dict(m.slot), "complied": complies})
                 elif m.type == "declare" and m.slot.get("order"):
                     self.msg_other = (m.slot["order"], t)
             if self.comm_style == "reporter":
@@ -494,6 +493,10 @@ class ContextPlayer(RulePlayer):
         if self.policy == "wait_and_see" and self.waiting and t < self.waiting["until"] and self.me.held_object is None:
             return None, "waiting_to_see"
         job, why = super()._choose(jobs, t)
+        if self.channel is not None and getattr(self, "_answer_due", False):
+            self._answer_due = False
+            self._send("answer", {"order": self._my_order(), "job": job.describe() if job is not None else None,
+                                  "utensil": self._job_utensil(job)})
         if job is not None and job is not getattr(self, "_logged_job", None):
             rule, ctx = getattr(self, "_last_ctx", ("none", {}))
             row = {"t": t, "rule": rule, "job": job.describe(),
@@ -506,6 +509,19 @@ class ContextPlayer(RulePlayer):
             self.decision_log.append(row)
             self._logged_job = job
         return job, why
+
+    def _job_utensil(self, job) -> Optional[str]:
+        """The utensil a job uses: its station, or for an item brought to make a product the
+        station this player would put it in."""
+        if job is None or self.kitchen is None:
+            return None
+        if job.pos is not None and tuple(job.pos) in self.kitchen.utensil_at:
+            return self.kitchen.utensil_at[tuple(job.pos)]
+        if job.kind == "bring" and job.dest is not None and job.dest in self.recipes:
+            pos = self._select_station(job.dest)[0]
+            if pos is not None:
+                return self.kitchen.utensil_at.get(tuple(pos))
+        return None
 
     def _in_other_view(self) -> Optional[bool]:
         """Was this player inside the other player's view (true positions, the same radius)?"""

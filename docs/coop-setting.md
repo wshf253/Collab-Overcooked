@@ -1140,6 +1140,62 @@ messages; the channel below is new.
 - **Reports:** Δ_comm, knowledge without messages vs messages without knowledge, the budget
   curve, redundant queries, request efficacy and the plan's three checks.
 - **Tuning log:** `outputs/m0/tuning_log.jsonl`.
+- **Cost:** one message = one action = one step (`msg_cost` 1, the default since 2026-12-04;
+  `--msg-cost` overrides it). Since then the twin answers a query once it has chosen its next
+  job (the answer names it and its utensil), so M0 outputs from before are not comparable.
+
+### Messages on the preference partners (learning partners, 2026-12-04)
+
+The channel also runs with the plan v5 preference twins (`coop.preferences`), the partners on
+which Qwen showed partner-specific learning (`RESEARCH_STATUS.md` §3.36).
+
+**Partner** (`make_partner(poles, menu, communication=..., on_request=...)`):
+- **Answers:** "what are you working on?" gets its order, its next step and the utensil it uses
+  ("I'm working on baked_carrot_soup. Next I bring carrot_slices to make baked_carrot_soup in
+  oven1."). That shows its orders and station poles; no message shows plating.
+- **Style:** `reporter` (also announces each order it takes) or `responder`. `balanced` makes 4
+  of the 8 partners reporters, two per pole of each axis (`comm_style`).
+- **Requests:** `keeps` (acks "Noted.", keeps its plan) or `complies` (switches).
+- **Declarations:** "I'll make X" works like seeing the ego on X: the partner leaves X to it. A
+  declaration does not change what the partner prefers, so working on its order still counts.
+
+**LLM ego** (`LLMAgent`, when the runner attaches a channel):
+- **Actions** (in the action list and `VALID_ACTIONS`): `ask_partner()`, `tell_partner(<dish>)`,
+  `request_partner(<dish>)` (open orders only). Each takes one step; the next decision comes
+  `msg_cost` steps later.
+- **Observation:** a `Messages` block with the last 6 messages; ones that arrived since the last
+  decision are marked `(new)`. Messages left are shown when there is a budget.
+- **Budget 0:** no message actions; the partner's messages are still shown.
+- **Memory:** the episode notes see the messages. The daily file gets a fifth section,
+  `## Communication` (50 words).
+- **Without a channel**, prompts and options are unchanged, and `ask_partner()` is refused as
+  "unknown action", as before.
+
+**Runner** (`coop.days`, top-level `messages:` block, preference partners only):
+
+    messages: {msg_cost: 1, budget: null, communication: balanced, on_request: keeps}
+
+- **Budget per condition:** a condition may set `messages: {budget: B}`. `memory_fb_b0` is the
+  silent control.
+- **`oracle`:** also told how the partner talks (`COMM_ORACLE`).
+- **Per episode:** `summary.json` gets `messages` (counts by type, redundant queries, requests
+  complied); `messages.jsonl` has every message; `partner_truth.json` has the style.
+- **Report:** `coop.learning` adds message tables (ego messages by type, redundant queries,
+  partner messages, score) for held-out and interaction episodes.
+
+**PM0** (`coop.pref_comm`, CPU, about 1.5 min with 4 workers): do messages pay with these
+partners, and does knowing the partner replace them?
+
+    PYTHONPATH=src:lib/overcooked_ai python -m coop.pref_comm --out outputs/pref_comm --workers 8 \
+      --communication responder
+
+- **Egos:** `informed`; `best_fixed` (silent); `fixed+ask` (asks when the partner's order is
+  unknown and reads its station side, and its order while the ego is on none, from the answers);
+  `fixed+ask_always`; `informed+ask`.
+- **Reports:** `d_ask`, `d_know` and `d_cost` per partner (see the module docstring).
+
+**Config:** `configs/coop/days_pref_comm.yaml` (days_pref plus the channel, conditions
+`tom_struct`, `memory_fb`, `swap_other`, `oracle`, `memory_fb_b0`, `latest_fb`).
 
 ## Plan v5: partner preferences (`docs/SHIFT_PREFERENCE_PLAN_v5.md`, revised)
 

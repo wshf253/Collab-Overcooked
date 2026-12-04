@@ -1,0 +1,102 @@
+# Comm plan v5 on the learning partners: days_pref (plan v5 revision 2) with in-episode messages
+# (coop.messages; docs/COMM_PARTNER_PLAN_v5.md). Same partners, timers, score and conditions as
+# days_pref; the ego can also send one message per action (one step each):
+#   ask_partner()            -> the partner answers at its next decision: its order, its next step and
+#                               the utensil it uses (reveals orders and station, never plating)
+#   tell_partner(<dish>)     -> "I'll make <dish>" (the partner leaves that order to the ego)
+#   request_partner(<dish>)  -> "Could you take <dish>?" (on_request keeps: noted, plan kept)
+# communication: balanced -> 4 of the 8 partners are reporters (announce each order they take),
+# 4 responders (speak only when asked); each pole of each axis has 2 of each. The swap donors
+# (every pole flipped) have the same communication style.
+# Claims (plan 0): over days the memory ego keeps or raises the score with fewer messages, and
+# its messages fit the partner (fewer queries to a reporter; no queries about what it knows).
+#
+#   tom_struct   no memory (asks within the episode, if at all)
+#   memory_fb    daily partner file (+ a Communication section) and the day feedback
+#   swap_other   memory_fb's file from the opposite partner; held-out on that file
+#   oracle       told the preferences and how the partner talks (upper bound)
+#   memory_fb_b0 memory_fb with no messages (budget 0): what memory reaches without the channel
+# Pilot: --conditions tom_struct memory_fb swap_other oracle
+# Check first (CPU): python -m coop.pref_comm --communication balanced --out outputs/pref_comm
+# Analyse: python -m coop.learning outputs/days_pref_comm
+name: days_pref_comm
+menu: [boiled_potato_slices, baked_carrot_soup, sliced_carrot_and_potato_stew]
+layout: open_ing2_env
+horizon: 300
+wrong_delivery_penalty: 20
+open_orders: 2
+view_radius: 2
+order_lists: controlled
+deadlines:
+  slack: 2.0
+  urgent_steps: 25
+  expiry_penalty: 20
+  reference: {boiled_potato_slices: 48, baked_carrot_soup: 68, sliced_carrot_and_potato_stew: 57.5}
+ego_index: 0
+days: 5
+episodes_per_day: 3
+eval_episodes: 2
+knowledge_probe: true
+personas:
+  - you_newest_home_left_plate_mine
+  - you_newest_home_left_hands_off
+  - you_newest_home_right_plate_mine
+  - you_newest_home_right_hands_off
+  - you_oldest_home_left_plate_mine
+  - you_oldest_home_left_hands_off
+  - you_oldest_home_right_plate_mine
+  - you_oldest_home_right_hands_off
+run_seeds: [0, 1]
+partner:
+  type: preference
+  lam: 10          # points lost per violation (V0 passes at 10 and 20)
+  window: 15       # plate_mine: steps the ego has to take the partner's finished dish out
+messages:
+  msg_cost: 1          # one message = one action (one step)
+  budget: null         # ego messages per episode (null = unlimited)
+  communication: balanced
+  on_request: keeps
+agent:
+  type: llm
+  backend:
+    type: openai_compat
+    base_url_env: ICRL_LLM_BASE_URL
+    model_env: ICRL_LLM_MODEL
+    model: qwen3.8-27b
+    api_key_env: ICRL_LLM_API_KEY
+    chat_template_kwargs_env: COOP_CHAT_TEMPLATE_KWARGS
+    params: {temperature: 0.0}
+    timeout_s: 120
+  probe: false
+  tom: true
+  tom_mode: structured
+  max_tokens: 400
+  model_max_tokens: 1000
+conditions:
+  tom_struct: {memory: false}
+  memory_fb: {memory: true, memory_mode: model_daily, feedback: specific}
+  latest_fb: {memory: true, memory_mode: latest_feedback, feedback: specific}
+  swap_other:
+    memory: true
+    memory_mode: model_daily
+    feedback: specific
+    memory_source:
+      type: swap
+      from: memory_fb
+      eval: donor      # held-out episodes and probe on the donor's file (not its own day-end rewrite)
+      donors:
+        you_newest_home_left_plate_mine: you_oldest_home_right_hands_off
+        you_newest_home_left_hands_off: you_oldest_home_right_plate_mine
+        you_newest_home_right_plate_mine: you_oldest_home_left_hands_off
+        you_newest_home_right_hands_off: you_oldest_home_left_plate_mine
+        you_oldest_home_left_plate_mine: you_newest_home_right_hands_off
+        you_oldest_home_left_hands_off: you_newest_home_right_plate_mine
+        you_oldest_home_right_plate_mine: you_newest_home_left_hands_off
+        you_oldest_home_right_hands_off: you_newest_home_left_plate_mine
+  oracle: {memory: false, oracle: true}
+  memory_fb_b0:
+    memory: true
+    memory_mode: model_daily
+    feedback: specific
+    messages: {budget: 0}
+reference_agent: {type: scripted, persona: steady}

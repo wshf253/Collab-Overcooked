@@ -36,8 +36,10 @@ import hashlib
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from overcooked_ai_py.mdp.actions import Action
+
 from .agents import Agent, register_agent
-from .executor import MAX_WAIT, Executor, parse_macro
+from .executor import MAX_WAIT, MESSAGE_ACTIONS, Executor, parse_macro
 from .kitchen import Kitchen, held_text
 from .llm import Usage, build_backend, parse_json
 from .profile import (MODEL_SECTIONS, PaceCounter, avoid_options, clean_profile, clean_shares,
@@ -55,6 +57,12 @@ GRAMMAR = f"""\
 - deliver_soup(): serve the food you hold at the serving location
 - place_obj_on_counter(): put what you hold on a free counter (counters both of you can reach first: this is how items are handed over)
 - wait(<n>): do nothing for n steps (1-{MAX_WAIT}); it ends early when your partner completes an action"""
+
+
+MESSAGE_GRAMMAR = """\
+- ask_partner(): ask your partner what they are working on; they answer at their next decision
+- tell_partner(<dish>): tell your partner you will make <dish> (an open order)
+- request_partner(<dish>): ask your partner to take the open order <dish>"""
 
 
 HANDOVER_RULES = (
@@ -82,6 +90,13 @@ DAILY_FORMAT = """## Partner Preferences
 
 ## Uncertainties
 - <question>; what observation would settle it"""
+# With messages on (coop.messages): a fifth section about talking to this partner.
+COMM_SECTION = "## Communication"
+COMM_BUDGET = 50
+COMM_FORMAT = """
+
+## Communication
+- When <situation>, <ask | tell | request | send nothing>, because <how this partner answers or acts on it>. Follows from: <entry or evidence>"""
 READ_FIELDS = ("doing", "order", "next", "habit")
 
 
@@ -206,6 +221,13 @@ class LLMAgent(Agent):
         self.model_update: Optional[Dict[str, Any]] = None             # partner-model file, this episode
         self.system = None
         self._last_macro = None
+        self.channel = None              # coop.messages, attached by the runner when messages are on
+        self.msg_busy = -1
+        self.msg_log: List[Dict[str, Any]] = []      # both directions, as this agent saw them
+        self.heard: Optional[Tuple[str, int]] = None  # (order, step) the partner last said it is on
+
+    def attach_channel(self, channel) -> None:
+        self.channel = channel
 
     def observe(self, t, reward, info):
         self.score += reward
@@ -245,8 +267,13 @@ class LLMAgent(Agent):
             status, message = ended
             self.last_result = f"{status}: {message}"
             self.own_log.append((t, str(self._last_macro), self.last_result))
+        if self.channel is not None and t < self.msg_busy:
+            return Action.STAY, None                    # still sending a message
         if not self.executor.busy:
-            self._decide(state, t)
+            if self.channel is not None:
+                self._receive(t)
+            if self._decide(state, t) == "message":
+                return Action.STAY, None                # a message takes this step (and msg_cost - 1 more)
         return self.executor.step(state)
 
     def end_episode(self, result):
@@ -292,6 +319,72 @@ class LLMAgent(Agent):
             self.day_log = self._consolidate(day, feedback)
             self.memory["day_notes"] = []
 
+    # ------------------------------------------------------------------ #
+    # Messages (coop.messages)
+    # ------------------------------------------------------------------ #
+    def _receive(self, t) -> None:
+        for m in self.channel.receive(self.context["index"], t):
+            self.msg_log.append({"t": m.t, "from": "partner", "type": m.type, "text": m.text, "read_t": t})
+            if m.type in ("answer", "report") and m.slot.get("order"):
+                self.heard = (m.slot["order"], m.t)
+
+    def _open_orders(self, state) -> List[str]:
+        n_open = max(1, self.context.get("open_orders", 1))
+        return list(state.order_list[:n_open]) if state.order_list else []
+
+    def _message_options(self, state) -> List[str]:
+        if self.channel is None or (self.channel.budget is not None and self.channel.ego_sent >= self.channel.budget):
+            return []
+        orders = list(dict.fromkeys(self._open_orders(state)))
+        return (["ask_partner()"] + [f"tell_partner({d})" for d in orders]
+                + [f"request_partner({d})" for d in orders])
+
+    def _message_check(self, m, state) -> str:
+        if self.channel is None:
+            return f"unknown action '{m.name}'"
+        if self.channel.budget is not None and self.channel.ego_sent >= self.channel.budget:
+            return f"you have used your {self.channel.budget} messages for this episode"
+        if m.args and m.args[0] not in self._open_orders(state):
+            return f"'{m.args[0]}' is not an open order"
+        return ""
+
+    def _send(self, m, state, t) -> None:
+        from .messages import FRESH
+        mtype = MESSAGE_ACTIONS[m.name]
+        slot = {"order": m.args[0]} if m.args else {}
+        exposed = None
+        if mtype == "query_intent":
+            other = state.players[self.kitchen.other]
+            fresh = (self.heard is not None and self.heard[0] in self._open_orders(state)
+                     and t - self.heard[1] <= FRESH)
+            exposed = bool(getattr(other, "visible", True)) or fresh
+        ok = self.channel.send(t, self.context["index"], mtype, slot, exposed=exposed)
+        text = self.channel.log[-1].text if ok else ""
+        self.msg_log.append({"t": t, "from": "you", "type": mtype, "text": text, "sent": ok})
+        self.msg_busy = t + self.channel.msg_cost
+        self.last_result = f'done: you sent "{text}"' if ok else "failed: the message was not sent"
+        self.own_log.append((t, str(m), self.last_result))
+
+    def _message_lines(self, t) -> List[str]:
+        if self.channel is None:
+            return []
+        recent = self.msg_log[-6:]
+        if not recent:
+            return ["Messages: none yet."]
+        lines = ["Messages (most recent last):"]
+        for x in recent:
+            who = "you" if x["from"] == "you" else "partner"
+            new = " (new)" if x["from"] == "partner" and x.get("read_t") == t else ""
+            lines.append(f'  t={x["t"]} {who}: "{x["text"]}"{new}')
+        if self.channel.budget:
+            lines.append(f"  Messages left this episode: {max(0, self.channel.budget - self.channel.ego_sent)}.")
+        return lines
+
+    def _sections(self):
+        if self.context.get("messages"):
+            return DAILY_SECTIONS + (COMM_SECTION,), tuple(self.file_budgets) + (COMM_BUDGET,), DAILY_FORMAT + COMM_FORMAT
+        return DAILY_SECTIONS, self.file_budgets, DAILY_FORMAT
+
     def episode_log(self):
         return {"condition": {"tom": self.tom, "memory": self.use_memory, "probe": self.probe,
                               "tom_mode": self.tom_mode, "memory_mode": self.memory_mode},
@@ -299,7 +392,8 @@ class LLMAgent(Agent):
                 "decisions": self.decisions, "probe": self.probe_answer, "model_update": self.model_update,
                 "system_prompt": self.system,
                 "calls": self.calls,
-                **({"cues_shown": self.cues_shown} if self.oracle_cues else {})}
+                **({"cues_shown": self.cues_shown} if self.oracle_cues else {}),
+                **({"messages": self.msg_log} if self.channel is not None else {})}
 
     # ------------------------------------------------------------------ #
     # Watching (public information only)
@@ -398,8 +492,25 @@ class LLMAgent(Agent):
         menu = list(ctx["menu"])
         recipes = "\n\n".join(k.recipe_text(d) for d in menu)
         reply = self._reply_template()
+        intro = self.INTRO
+        silent = self.channel is not None and self.channel.budget == 0
+        if silent:                       # budget 0: the partner may still talk; the ego cannot
+            intro = intro.replace(
+                "You cannot talk to your partner; there are no messages.",
+                "In this episode you cannot send messages, but your partner may send you some; they are "
+                "shown with your observation.")
+        elif self.channel is not None:
+            cost = self.channel.msg_cost
+            intro = intro.replace(
+                "You cannot talk to your partner; there are no messages.",
+                f"You can send your partner short messages (the message actions below). Sending one takes "
+                f"{cost} time step{'s' if cost != 1 else ''}, like any action, and your partner reads it at "
+                "their next decision; their messages to you are shown in the same way."
+                + (f" You can send at most {self.channel.budget} messages per episode." if self.channel.budget is not None
+                   else ""))
+        grammar = GRAMMAR + ("\n" + MESSAGE_GRAMMAR if self.channel is not None and not silent else "")
         parts = [
-            self.INTRO,
+            intro,
             f"Goal: complete as many orders as possible in {ctx['horizon']} time steps. " + (
                 "One order is open at a time. A correct delivery gives +20 points and opens the next "
                 "order; " if ctx.get("open_orders", 1) <= 1 else
@@ -410,7 +521,7 @@ class LLMAgent(Agent):
             HANDOVER_RULES,
             f"Kitchen map (you are player {ctx['index']}):\n{k.map_text()}",
             f"Dishes that can be ordered:\n\n{recipes}",
-            f"Actions (choose exactly one each time you are asked):\n{GRAMMAR}",
+            f"Actions (choose exactly one each time you are asked):\n{grammar}",
         ] + self._persona_parts()
         if ctx.get("solo"):                # coop.solo: the single-agent baseline
             parts.insert(2, "In this shift you work alone: the other cook in the kitchen is absent and stands "
@@ -523,6 +634,7 @@ class LLMAgent(Agent):
             rt, read = self.last_read
             lines.append(f"Your last read of your partner (t={rt}): " +
                          "; ".join(f"{k}: {read[k] or '-'}" for k in READ_FIELDS))
+        lines += self._message_lines(t)
         if self.events:
             lines.append("Events: " + " | ".join(self.events[-5:]))
         mine = self.own_log[-5:]
@@ -556,7 +668,7 @@ class LLMAgent(Agent):
         return parsed, r.text
 
     def _decide(self, state, t):
-        options = self.executor.options(state, self._ingredients_to_list())
+        options = self.executor.options(state, self._ingredients_to_list()) + self._message_options(state)
         user = self._observation(state, t) + "\nVALID_ACTIONS: " + " | ".join(options)
         messages = [{"role": "system", "content": self.system}, {"role": "user", "content": user}]
         record: Dict[str, Any] = {"t": t, "attempts": []}
@@ -566,7 +678,8 @@ class LLMAgent(Agent):
             action = parsed.get("action") if parsed else None
             m, reason = parse_macro(action) if isinstance(action, str) else (None, "no action in the reply")
             if m is not None:
-                reason = self.executor.check(m, state) or ""
+                reason = (self._message_check(m, state) if m.name in MESSAGE_ACTIONS
+                          else self.executor.check(m, state) or "")
             read = (parsed or {}).get("partner")
             record["attempts"].append({"action": action, "partner": read, "error": reason})
             self._on_reply(parsed, record, t)
@@ -587,7 +700,11 @@ class LLMAgent(Agent):
             self.last_read = (t, record["read"])
         self.decisions.append(record)
         self._last_macro = macro
+        if macro.name in MESSAGE_ACTIONS:
+            self._send(macro, state, t)
+            return "message"
         self.executor.begin(macro)
+        return "action"
 
     # ------------------------------------------------------------------ #
     # End-of-episode reflection / probe
@@ -642,8 +759,13 @@ class LLMAgent(Agent):
         theirs = "\n".join(f"t={t}: {a}" for t, a in self.partner_log[-40:]) or "(none)"
         events = "\n".join(self.events[-20:]) or "(none)"
         seen = "that you saw" if self.belief is not None else "completed"
-        return (f"Your actions (time step: action -> result):\n{mine}\n"
+        text = (f"Your actions (time step: action -> result):\n{mine}\n"
                 f"Your partner's actions {seen} (time step: action):\n{theirs}\nEvents:\n{events}\n")
+        if self.channel is not None:
+            msgs = "\n".join(f't={x["t"]} {"you" if x["from"] == "you" else "partner"}: "{x["text"]}"'
+                             for x in self.msg_log[-30:]) or "(none)"
+            text += f"Messages:\n{msgs}\n"
+        return text
 
     def _episode_note(self, result) -> Dict[str, Any]:
         user = (
@@ -665,7 +787,8 @@ class LLMAgent(Agent):
     def _consolidate(self, day: int, feedback: Optional[str]) -> Dict[str, Any]:
         old = self.memory.get("partner_model")
         notes = self.memory.get("day_notes") or []
-        budgets = ", ".join(f"{h[3:]} {b}" for h, b in zip(DAILY_SECTIONS, self.file_budgets))
+        sections, file_budgets, file_format = self._sections()
+        budgets = ", ".join(f"{h[3:]} {b}" for h, b in zip(sections, file_budgets))
         user = (
             "PARTNER_FILE_UPDATE\n"
             f"Day {day} is over. Rewrite your partner file from your old file, today's notes"
@@ -678,7 +801,7 @@ class LLMAgent(Agent):
             "+DxEy for an episode that supports it, -DxEy for one that contradicts it; say whether it was "
             "observed or comes from your partner's feedback. Every strategy line must say which entry it "
             "follows from. Keep what still holds, correct what was contradicted, drop what has no support. "
-            f"Use exactly this format and these sections:\n{DAILY_FORMAT}\n"
+            f"Use exactly this format and these sections:\n{file_format}\n"
             f"Word budget per section: {budgets}. This file is all you will remember about your partner.\n"
             'Reply with JSON only: {"partner_file": "<the whole file as one markdown string>"}')
         messages = [{"role": "system", "content": self.system}, {"role": "user", "content": user}]
@@ -693,7 +816,7 @@ class LLMAgent(Agent):
         if not isinstance(raw, str) or not raw.strip():
             log.update(ok=False, reason="no partner_file in the reply")
             return log
-        new, trimmed = trim_sections(raw.strip(), DAILY_SECTIONS, self.file_budgets)
+        new, trimmed = trim_sections(raw.strip(), sections, file_budgets)
         self.memory["partner_model"] = new
         self.memory["model_updates"] = self.memory.get("model_updates", 0) + 1
         log.update(ok=True, file=new, trimmed=trimmed, words=len(new.split()))

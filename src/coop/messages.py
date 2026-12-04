@@ -7,7 +7,8 @@ Structured messages between the ego and the partner:
 * partner: ``answer``, ``report``, ``ack``.
 
 Rules:
-* **cost:** sending occupies the sender for ``msg_cost`` steps (it stands still);
+* **cost:** sending occupies the sender for ``msg_cost`` steps (it stands still); the default is
+  1: one message is one action (one step);
 * **delivery:** at the recipient's next decision (``receive``), not at once;
 * **budget:** at most ``budget`` ego messages per episode (``None`` = unlimited); messages over
   it are rejected and logged; the partner has no budget;
@@ -27,7 +28,7 @@ from typing import Any, Dict, List, Optional
 
 EGO_TYPES = ("query_intent", "request", "declare", "query_habit")
 PARTNER_TYPES = ("answer", "report", "ack")
-MSG_COST = 2          # steps a message occupies its sender (set in M0)
+MSG_COST = 1          # steps a message occupies its sender: one message = one action
 FRESH = 20            # steps a report or answer counts as current knowledge of the partner's order
 REQUEST_STEPS = 60    # steps a complied request stays in force (unless its order closes first)
 
@@ -64,7 +65,7 @@ class Channel:
         if sender == self.ego and self.budget is not None and self.ego_sent >= self.budget:
             self.rejected.append({"t": t, "type": mtype, "reason": f"budget {self.budget} used"})
             return False
-        m = Message(t, sender, mtype, dict(slot or {}), text, exposed=exposed)
+        m = Message(t, sender, mtype, dict(slot or {}), text or render(mtype, slot or {}), exposed=exposed)
         self.log.append(m)
         self.inbox[self.partner if sender == self.ego else self.ego].append(m)
         if sender == self.ego:
@@ -88,3 +89,50 @@ class Channel:
 
     def records(self) -> List[Dict[str, Any]]:
         return [asdict(m) for m in self.log]
+
+
+def _job_text(job: Optional[Dict[str, Any]], utensil: Optional[str]) -> str:
+    if not job:
+        return ""
+    kind, item, dest = job.get("kind"), job.get("item"), job.get("dest")
+    at = f" in {utensil}" if utensil else ""
+    if kind == "bring":
+        if dest:
+            return f"bring {item} to make {dest}{at}"
+        return f"serve {item}"
+    if kind == "start":
+        return f"start {utensil or 'a utensil'} ({item})"
+    if kind in ("plate", "supply_dish"):
+        return f"plate {item}" + (f" from {utensil}" if utensil else "")
+    if kind in ("clear", "unload"):
+        return f"take {item} out of {utensil or 'a utensil'}"
+    if kind == "put_down":
+        return f"put down {item}"
+    return f"{kind} {item}"
+
+
+def render(mtype: str, slot: Dict[str, Any]) -> str:
+    """The message as the other player reads it (plain words, no labels)."""
+    order = slot.get("order")
+    if mtype == "answer":
+        if not order and not slot.get("job"):
+            return "Nothing right now."
+        text = f"I'm working on {order}." if order else "I'm not on an order."
+        job = _job_text(slot.get("job"), slot.get("utensil"))
+        return text + (f" Next I {job}." if job else "")
+    if mtype == "report":
+        return f"I'm taking the {order} order."
+    if mtype == "ack":
+        req = (slot.get("request") or {}).get("order")
+        if slot.get("complied") and req:
+            return f"OK, I'll take {req}."
+        return "Noted."
+    if mtype == "query_intent":
+        return "What are you working on?"
+    if mtype == "request":
+        return f"Could you take the {order} order?"
+    if mtype == "declare":
+        return f"I'll make {order}."
+    if mtype == "query_habit":
+        return str(slot.get("question", "How do you like to work?"))
+    return ""

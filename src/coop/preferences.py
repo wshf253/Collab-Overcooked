@@ -201,9 +201,15 @@ def _mixins():
     class PrefPartner(_Base):
         """The twin: v4 ``whole`` plus the behaviour of its poles."""
 
-        def __init__(self, poles: Dict[str, str], menu, name="pref_partner", **kw):
-            super().__init__(whole, menu, "partner", "card", name=name, near_cooking=True,
-                             latent={"poles": dict(poles)}, **kw)
+        def __init__(self, poles: Dict[str, str], menu, name="pref_partner", communication: Optional[str] = None,
+                     on_request: Optional[str] = None, **kw):
+            rules, latent = whole, {"poles": dict(poles)}
+            if communication is not None:             # messages on (coop.messages): how it talks
+                if communication not in COMM_STYLES or (on_request or "keeps") not in REQUEST_MODES:
+                    raise ValueError(f"communication must be one of {COMM_STYLES}, on_request one of {REQUEST_MODES}")
+                rules = whole + [parse_rule({"on_request": {"mode": on_request or "keeps"}}, load_library())]
+                latent.update(communication=communication, on_request=on_request or "keeps")
+            super().__init__(rules, menu, "partner", "card", name=name, near_cooking=True, latent=latent, **kw)
             self.poles = dict(poles)
             self.finished_since: Dict[str, int] = {}
 
@@ -283,8 +289,31 @@ def _mixins():
     return PrefPartner, PrefEgo
 
 
-def make_partner(poles, menu, name="pref_partner"):
-    return _mixins()[0](poles, menu, name)
+COMM_STYLES = ("reporter", "responder")
+# oracle (messages on): how the partner talks; it never says what it prefers unless the oracle does
+COMM_ORACLE = {
+    "reporter": "I tell you which order I take whenever I start a new one, and I answer when you ask.",
+    "responder": "I don't announce what I'm doing, but I answer when you ask what I'm working on.",
+    "keeps": "If you ask me to take an order, I note it but keep to my own plan.",
+    "complies": "If you ask me to take an order, I switch to it.",
+}
+REQUEST_MODES = ("keeps", "complies")
+
+
+def comm_style(poles: Dict[str, str], setting: str) -> str:
+    """The partner's communication style under a run's setting: ``reporter``, ``responder``, or
+    ``balanced`` (reporter when exactly one of station = home_right and plating = hands_off holds:
+    4 of the 8 partners, each pole of each axis twice)."""
+    if setting in COMM_STYLES:
+        return setting
+    if setting != "balanced":
+        raise ValueError(f"communication must be one of {COMM_STYLES + ('balanced',)}, got {setting!r}")
+    return "reporter" if (poles["station"] == "home_right") != (poles["plating"] == "hands_off") else "responder"
+
+
+def make_partner(poles, menu, name="pref_partner", communication: Optional[str] = None,
+                 on_request: Optional[str] = None):
+    return _mixins()[0](poles, menu, name, communication=communication, on_request=on_request)
 
 
 def make_ego(poles, menu, name="pref_ego"):

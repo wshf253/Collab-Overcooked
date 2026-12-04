@@ -240,6 +240,30 @@ def satisfaction_table(data) -> Dict[str, Any]:
     return out
 
 
+def messages_table(data) -> Dict[str, Any]:
+    """Comm plan v5 (messages on): per condition and day, the ego's messages per episode (all and
+    by type), redundant queries (answer already exposed), partner messages, and the score, so
+    messages are never read without performance."""
+    out: Dict[str, Any] = {}
+    for kind, store in (("held_out", data["evals"]), ("interaction", data["inter"])):
+        acc: Dict[str, Dict[int, Dict[str, List[float]]]] = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
+        for (c, p, s, d, e), v in store.items():
+            m = v.get("messages")
+            if not m:
+                continue
+            r = acc[c][d]
+            r["ego"].append(m.get("ego_total", 0))
+            for t in ("query_intent", "declare", "request"):
+                r[t].append((m.get("ego") or {}).get(t, 0))
+            r["redundant"].append(m.get("redundant_queries", 0))
+            r["partner"].append(m.get("partner_total", 0))
+            r["score"].append(v.get("score", 0))
+        if acc:
+            out[kind] = {c: {d: {k: statistics.fmean(x) for k, x in ks.items()} for d, ks in sorted(by.items())}
+                         for c, by in sorted(acc.items())}
+    return out
+
+
 def report(out: Path) -> Dict[str, Any]:
     data = collect(out)
     runs = held_out(data)
@@ -272,6 +296,7 @@ def report(out: Path) -> Dict[str, Any]:
         "infra": infra(data),
         "transfer": transfer_table(data),
         "satisfaction": satisfaction_table(data),
+        "messages": messages_table(data),
     }
 
 
@@ -351,6 +376,13 @@ def format_report(rep: Dict[str, Any]) -> str:
             lines.append(f"  {c:<14}" + "  ".join(
                 f"d{d} {r['all']:.1f} ({r.get('orders', 0):.1f}/{r.get('station', 0):.1f}/{r.get('plating', 0):.1f}) "
                 f"{r['deliveries']:.0f}" for d, r in by_day.items()))
+    for kind, rows in (rep.get("messages") or {}).items():
+        lines.append(f"\n== messages, {kind.replace('_', '-')} episodes, per episode: ego messages "
+                     "(query/tell/request, redundant queries) | partner messages | score ==")
+        for c, by_day in rows.items():
+            lines.append(f"  {c:<14}" + "  ".join(
+                f"d{d} {r['ego']:.1f} ({r['query_intent']:.1f}/{r['declare']:.1f}/{r['request']:.1f}, "
+                f"{r['redundant']:.1f}) | {r['partner']:.1f} | {r['score']:+.0f}" for d, r in by_day.items()))
     if rep["infra"]:
         lines.append("\n== infrastructure and failures (per episode; orders_expired with timers, guards = deadlock-guard firings) ==")
         for c, r in sorted(rep["infra"].items()):

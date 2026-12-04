@@ -79,11 +79,11 @@ CONFIG_KEYS = {
     "name", "layout", "menu", "horizon", "wrong_delivery_penalty", "no_repeat", "days",
     "episodes_per_day", "ego_index", "personas", "custom_personas", "run_seeds", "agent",
     "conditions", "reference_agent", "open_orders", "view_radius", "partner", "deadlines", "regimes",
-    "regime_order",
+    "regime_order", "messages",
     "schedule", "order_lists", "eval_episodes", "knowledge_probe",
 }
 # Condition keys the runner handles (not passed to the agent).
-RUNNER_KEYS = ("memory_source", "feedback", "oracle")
+RUNNER_KEYS = ("memory_source", "feedback", "oracle", "messages")
 FEEDBACK_LEVELS = ("none", "specific")
 PARTNER_TYPES = ("scripted", "rule", "llm", "preference")
 
@@ -130,6 +130,11 @@ class DaysConfig:
     order_lists: str = "random"                 # random | controlled (blocks with every dish once)
     eval_episodes: int = 0                      # held-out episodes on frozen memory: day 0 and after each day
     knowledge_probe: bool = False               # one multiple-choice question per library rule, per day
+    # In-episode messages (docs/COMM_PARTNER_PLAN_v5.md, coop.messages); None = no channel (the
+    # old behaviour). {msg_cost: steps per message (1), budget: ego messages per episode (null =
+    # unlimited), communication: reporter | responder | balanced, on_request: keeps | complies}.
+    # A condition may set messages: {budget: B} (budget curves; B = 0 is the silent control).
+    messages: Optional[Dict[str, Any]] = None
 
     def __post_init__(self):
         if self.days < 1 or self.episodes_per_day < 1 or self.horizon < 1:
@@ -191,6 +196,7 @@ class DaysConfig:
                 raise ValueError(f"schedule day {day}: orders not producible in '{self.layout}': {unknown}")
         if not self.conditions:
             raise ValueError("conditions must name at least one condition")
+        self._check_messages()
         for name in self.conditions:
             run = self.condition_runner(name)
             if run.get("feedback", "none") not in FEEDBACK_LEVELS:
@@ -234,6 +240,43 @@ class DaysConfig:
                         raise ValueError(f"condition {name!r}: persona {p!r} needs a different donor "
                                          f"persona from this config (got {donors.get(p)!r})")
 
+    def _check_messages(self) -> None:
+        keys = {"msg_cost", "budget", "communication", "on_request"}
+        if self.messages is not None:
+            if self.partner_type() != "preference":
+                raise ValueError("messages need the preference partner (partner.type preference)")
+            bad = set(self.messages) - keys
+            if bad:
+                raise ValueError(f"messages: unknown keys {sorted(bad)} (allowed: {sorted(keys)})")
+            from .preferences import COMM_STYLES, REQUEST_MODES
+            if not isinstance(self.messages.get("msg_cost", 1), int) or self.messages.get("msg_cost", 1) < 1:
+                raise ValueError("messages.msg_cost must be an int >= 1")
+            if self.messages.get("communication", "responder") not in COMM_STYLES + ("balanced",):
+                raise ValueError(f"messages.communication must be one of {COMM_STYLES + ('balanced',)}")
+            if self.messages.get("on_request", "keeps") not in REQUEST_MODES:
+                raise ValueError(f"messages.on_request must be one of {REQUEST_MODES}")
+        for name in self.conditions:
+            over = (self.conditions[name] or {}).get("messages")
+            if over is None:
+                continue
+            if self.messages is None:
+                raise ValueError(f"condition {name!r}: messages needs a top-level messages block")
+            if not isinstance(over, dict) or set(over) - {"budget"}:
+                raise ValueError(f"condition {name!r}: messages may only set budget (the partner is the same)")
+        for name in list(self.conditions) + [REFERENCE]:
+            b = (self.messages_for(name) or {}).get("budget")
+            if b is not None and (not isinstance(b, int) or b < 0):
+                raise ValueError(f"messages budget must be null or an int >= 0 (condition {name!r})")
+
+    def messages_for(self, name: str) -> Optional[Dict[str, Any]]:
+        """The message settings of a condition's episodes (None: no channel)."""
+        if self.messages is None:
+            return None
+        out = {"msg_cost": 1, "budget": None, "communication": "responder", "on_request": "keeps", **self.messages}
+        if name != REFERENCE:
+            out.update((self.conditions.get(name) or {}).get("messages") or {})
+        return out
+
     def partner_type(self) -> str:
         return (self.partner or {}).get("type", "scripted")
 
@@ -248,7 +291,7 @@ class DaysConfig:
         if self.partner_type() == "scripted":
             return []
         if self.partner_type() == "preference":
-            return ["src/coop/preferences.py", "src/coop/context_partner.py"]
+            return ["src/coop/preferences.py", "src/coop/context_partner.py", "src/coop/messages.py"]
         return ["configs/coop/rules/library.yaml", str(self.partner["cards"])]
 
     def condition_agent(self, name: str) -> Dict[str, Any]:
@@ -352,7 +395,8 @@ def _jsonable_action(a):
 
 
 def play_episode(cfg: DaysConfig, agent: Agent, persona: str, run_seed: int, day: int,
-                 episode: int, ep_dir: Path, kind: str = "interaction") -> Dict[str, Any]:
+                 episode: int, ep_dir: Path, kind: str = "interaction",
+                 messages: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """One episode. ``kind="eval"``: a held-out episode (plan 6): the same seed every day,
     the whole menu, and the agent does not learn from it (no end_episode)."""
     if kind == "eval":
@@ -381,8 +425,15 @@ def play_episode(cfg: DaysConfig, agent: Agent, persona: str, run_seed: int, day
     prefs = cfg.partner_type() == "preference"
     if prefs:          # every ego is told that preferences exist and what a violation costs
         context["preferences"] = {"lam": float(cfg.partner.get("lam", 10))}
-    partner, rules, traits = make_partner(cfg, persona, context)
+    channel = None
+    if messages is not None:          # in-episode messages (coop.messages)
+        from .messages import Channel
+        channel = Channel(ego, other, msg_cost=int(messages["msg_cost"]), budget=messages["budget"])
+        context["messages"] = {"msg_cost": channel.msg_cost, "budget": channel.budget}
+    partner, rules, traits = make_partner(cfg, persona, context, messages)
     partner.reset(env.mdp, other, seed, view_radius=cfg.view_radius)    # same view rules for everyone
+    if channel is not None:
+        partner.attach_channel(channel)
     evaluator = None
     if rules is not None:
         evaluator = RuleEvaluator(rules, load_library(), Kitchen(env.mdp, ego, start), normalize_menu(menu),
@@ -394,6 +445,8 @@ def play_episode(cfg: DaysConfig, agent: Agent, persona: str, run_seed: int, day
         judge = SatisfactionJudge(Kitchen(env.mdp, ego, start), poles_of(persona), ego, other, cfg.open_orders,
                                   int(cfg.partner.get("window", 15)))
     agent.begin_episode(env.mdp, ego, context)
+    if channel is not None and hasattr(agent, "attach_channel"):
+        agent.attach_channel(channel)
     ep_dir.mkdir(parents=True, exist_ok=True)
     with open(ep_dir / "steps.jsonl", "w") as steps:
         while not env.done:
@@ -442,6 +495,13 @@ def play_episode(cfg: DaysConfig, agent: Agent, persona: str, run_seed: int, day
         summary["deliveries_score"] = summary["score"]
         summary["satisfaction"] = dict(sat, lam=lam, list=judge.violations)
         summary["score"] = summary["score"] - lam * sat["violations"]
+    if channel is not None:
+        reqs = getattr(partner, "request_log", [])
+        summary["messages"] = dict(channel.summary(), requests_complied=sum(1 for r in reqs if r["complied"]),
+                                   requests_received=len(reqs))
+        with open(ep_dir / "messages.jsonl", "w") as f:
+            for m in channel.records():
+                f.write(json.dumps(m, default=str) + "\n")
     if kind == "interaction":
         agent.end_episode(dict(public, context=context))
     agent_log = agent.episode_log()
@@ -480,6 +540,8 @@ def play_episode(cfg: DaysConfig, agent: Agent, persona: str, run_seed: int, day
     if cfg.partner_type() == "preference":
         from .preferences import poles_of
         truth_doc = {"persona": persona, "index": other, "type": "preference", "poles": poles_of(persona),
+                     **({"communication": {k: partner.latent[k] for k in ("communication", "on_request")}}
+                        if "communication" in partner.latent else {}),
                      "summary": psummary, "events": partner.events, "trace": partner.trace,
                      "decisions": getattr(partner, "decision_log", [])}
     elif traits is not None:
@@ -497,15 +559,20 @@ def play_episode(cfg: DaysConfig, agent: Agent, persona: str, run_seed: int, day
     return summary
 
 
-def make_partner(cfg: DaysConfig, persona: str, context: Dict[str, Any]):
+def make_partner(cfg: DaysConfig, persona: str, context: Dict[str, Any], messages: Optional[Dict[str, Any]] = None):
     """(partner player, active rules or None, scripted traits or None) for this persona."""
     ptype = cfg.partner_type()
     if ptype == "scripted":
         traits = persona_traits(persona, cfg.custom_personas)
         return SimulatedHuman(traits, persona), None, traits
     if ptype == "preference":
-        from .preferences import make_partner as make_pref_partner, poles_of
-        return make_pref_partner(poles_of(persona), list(normalize_menu(cfg.menu)), persona), None, None
+        from .preferences import comm_style, make_partner as make_pref_partner, poles_of
+        poles = poles_of(persona)
+        if messages is None:
+            return make_pref_partner(poles, list(normalize_menu(cfg.menu)), persona), None, None
+        return make_pref_partner(poles, list(normalize_menu(cfg.menu)), persona,
+                                 communication=comm_style(poles, messages["communication"]),
+                                 on_request=messages["on_request"]), None, None
     card = cfg.cards()[persona]
     k = cfg.partner.get("complexity")
     rules = card.active(k)
@@ -543,6 +610,11 @@ def resolve_agent_spec(cfg: DaysConfig, condition: str, persona: str) -> Dict[st
         if oracle == "other":
             poles = flip(poles, list(poles))
         spec["oracle_wants"] = oracle_lines(poles, oracle_kitchen(cfg))
+        msgs = cfg.messages_for(condition)
+        if msgs is not None:           # messages on: how this partner talks (comm plan v5, 6: oracle)
+            from .preferences import COMM_ORACLE, comm_style
+            spec["oracle_wants"] = spec["oracle_wants"] + [
+                COMM_ORACLE[comm_style(poles_of(persona), msgs["communication"])], COMM_ORACLE[msgs["on_request"]]]
     elif oracle:
         # The one exception to "the ego never sees the card": what the partner wants from it.
         # oracle: other (oracle_mismatched, plan v3 Gate 3): the next card's wants lines.
@@ -742,7 +814,8 @@ def run_one(cfg_dict: Dict[str, Any], out: str, condition: str, persona: str, ru
                     shutil.rmtree(d)
                 agent.set_memory(eval_mem)
                 with contextlib.redirect_stdout(sink()):
-                    summary = play_episode(cfg, agent, persona, run_seed, day, e, d, kind="eval")
+                    summary = play_episode(cfg, agent, persona, run_seed, day, e, d, kind="eval",
+                                               messages=cfg.messages_for(condition))
                 evals.append(_metrics(summary))
             agent.set_memory(eval_mem)
             probe_path = run_dir / f"day{day:02d}" / "knowledge_probe.json"
@@ -786,7 +859,8 @@ def run_one(cfg_dict: Dict[str, Any], out: str, condition: str, persona: str, ru
                         if given:
                             agent.set_memory(dict(agent.get_memory(), **given))
                     with contextlib.redirect_stdout(sink()):  # the legacy MDP prints every step
-                        summary = play_episode(cfg, agent, persona, run_seed, day, ep, ep_dir)
+                        summary = play_episode(cfg, agent, persona, run_seed, day, ep, ep_dir,
+                                               messages=cfg.messages_for(condition))
                     if last:
                         feedback = None
                         if fb_level != "none":
@@ -873,6 +947,12 @@ def _metrics(summary: Dict[str, Any]) -> Dict[str, Any]:
         out["deliveries_score"] = summary.get("deliveries_score")
         out["violations"] = sat.get("violations")
         out["violations_by_axis"] = sat.get("by_axis")
+    msg = summary.get("messages")
+    if msg:
+        out["ego_messages"] = msg.get("ego_total")
+        out["ego_messages_by_type"] = msg.get("ego")
+        out["partner_messages"] = msg.get("partner_total")
+        out["redundant_queries"] = msg.get("redundant_queries")
     return out
 
 

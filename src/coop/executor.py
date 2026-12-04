@@ -36,6 +36,8 @@ from .nav import Pos, Unstick, access_cells, facing, step_aside, step_towards
 MAX_WAIT = 20
 MAX_STEPS = 40          # an action that has not finished after this many steps fails
 START_VERBS = ("cut", "cook", "bake", "stir")
+# Message actions (coop.messages): run by the agent, not the executor; one message = one step.
+MESSAGE_ACTIONS = {"ask_partner": "query_intent", "tell_partner": "declare", "request_partner": "request"}
 
 
 @dataclass
@@ -59,7 +61,8 @@ def parse_macro(text: str) -> Tuple[Optional[Macro], str]:
     name = m.group(1).lower()
     args = tuple(a.strip().strip("'\"").lower() for a in m.group(2).split(",") if a.strip())
     arity = {"pickup": 2, "put_obj_in_utensil": 1, "fill_dish_with_food": 1, "deliver_soup": 0,
-             "place_obj_on_counter": 0, "wait": 1, **{v: 1 for v in START_VERBS}}
+             "place_obj_on_counter": 0, "wait": 1, **{v: 1 for v in START_VERBS},
+             "ask_partner": 0, "tell_partner": 1, "request_partner": 1}
     if name not in arity:
         return None, f"unknown action '{name}'"
     if len(args) != arity[name]:

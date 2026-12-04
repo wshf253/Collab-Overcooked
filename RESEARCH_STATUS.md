@@ -241,6 +241,67 @@ The code differs: the new probe has a pace line and new options, which also chan
     an absent partner on this map. `tom_memory` gains +15 with it and swap loses that (−14.5). The
     likely lesson in the notes is "do everything yourself".
 
+### 3.38 Messages on the preference (learning) partners; one message = one step (2026-12-04)
+SJ's two changes: a message costs exactly one action (`msg_cost` 1), and the channel moves onto
+the preference partners of §3.33/§3.36, where Qwen showed partner-specific learning.
+
+**Built** (`docs/coop-setting.md`, "Messages on the preference partners"):
+- **Preference twin:** answers "what are you working on?" with its order, its next step and the
+  utensil it uses. That reveals its orders and station poles, never plating. Communication
+  style is `reporter` or `responder` (`balanced`: 4 of 8 partners each, two per pole);
+  requests are `keeps` or `complies`.
+- **LLM ego actions:** `ask_partner()`, `tell_partner(<dish>)`, `request_partner(<dish>)`, one
+  step each.
+- **LLM ego observation and memory:** a `Messages` block in the observation, messages in the
+  episode notes, and a `## Communication` section in the daily file.
+- **Runner:** a `messages:` block (budget per condition). Message counts go into each summary,
+  `messages.jsonl` and the learning report.
+- **Config:** `configs/coop/days_pref_comm.yaml`, with a `memory_fb_b0` silent control.
+- **Format:** the messages are our own action-style macros, not the original benchmark's
+  chef–assistant dialogue.
+- **Old configs are unchanged** (mock equality check, including days_pref and pref_v0).
+
+**PM0 (`coop.pref_comm`, scripted, responder partners, cost 1, radius 2, λ 10, 4 calibration +
+4 judge seeds × 3 episodes; best_fixed = `you_oldest_home_right_plate_mine`):**
+- **Asking pays where the blind belief is wrong.** On the 4 home_left partners, `fixed+ask` −
+  `best_fixed` = +52 to +87 (interval > 0 on 3); on the 4 home_right partners it is −16 to +1.
+  The mean is +27.
+  - The asker learns the station side from the answers and cuts violations from 11–19 to 4–8
+    per episode.
+- **Knowing beats asking:** `informed − fixed+ask` > 0 on 6 of 8 partners (mean +55). Plating
+  cannot be asked about, and asking costs steps.
+- **An informed ego should stay silent:** `informed − informed+ask` = +16 on average (about 20
+  messages per episode).
+- **Checks:**
+  - 2 of 3 pass.
+  - "d_ask > 0 on 6 of 8" fails, because asking only helps where the blind belief is wrong.
+    That is the partner-specific crossover the comm plan needs (ask when blind, stay silent
+    when the partner is known), not a defect. The check is left as it was set.
+- **Fix during the build:** the first version of the scripted asker also read the partner's
+  order from every answer. That inference is biased: the partner leaves the ego's order to it,
+  so its answer says nothing about its preference while the ego works on an order. It
+  corrupted even the informed asker's beliefs (d_cost +31). It now reads the order only while
+  it is itself on no order.
+- **What this predicts for the LLM run:** a memory ego should ask on day 1 and ask less on
+  later days, with equal or higher score. `memory_fb_b0` shows what memory reaches without the
+  channel.
+
+**M0 rerun at cost 1** (the §3.37 pilot cards, radius 2, 8 judge seeds; it also includes the
+twin's new answer timing): **1 of 3 checks** (2 of 3 at cost 5).
+- **Passes:** the best fixed policy still differs between the cards (always query vs always
+  request).
+- **Δ_comm** is +15.8 [−5.6, +37.3] on the responder card and −5.0 [−22.8, +12.8] on the
+  reporter card.
+- `best_response_comm − steady+always_query`: +25.0 [+1.8, +48.2] on the responder card and
+  +10.8 [−8.4, +30.1] on the reporter card.
+- **Why it drops:** at one step per message, always querying costs little (about 21 queries,
+  about 16 of them redundant, about 20 steps), so the fixed policies come close to the suited
+  one. This is the §9 rule "asking replaces knowledge" (its remedy, raising `msg_cost`, is set
+  aside because one message = one action is SJ's choice).
+- **On the preference partners** at the same cost, asking always still loses to asking when
+  needed (PM0: `fixed+ask_always` ≤ `fixed+ask` on 6 of 8 partners). Knowing beats asking on
+  6 of 8.
+
 ### 3.37 Plan v5 comm (Overcooked track), O1–O2: message channel built, M0 at 2 of 3 checks (2026-12-03)
 Plan: `docs/COMM_PARTNER_PLAN_v5.md` (only its Overcooked steps here).
 - **O1:** the channel, comm cards (style × adherence × communication, `on_request`), the twin's

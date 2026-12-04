@@ -176,7 +176,7 @@ def main(argv=None):
     ap.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2, 3])
     ap.add_argument("--eval-seeds", nargs="+", type=int, default=[4, 5, 6, 7])
     ap.add_argument("--episodes", type=int, default=3)
-    ap.add_argument("--msg-cost", type=int, default=2)
+    ap.add_argument("--msg-cost", type=int, default=1)       # one message = one action (step)
     ap.add_argument("--view-radius", type=int, default=2)
     ap.add_argument("--slack", type=float, default=2.0)
     ap.add_argument("--urgent-steps", type=int, default=25)
